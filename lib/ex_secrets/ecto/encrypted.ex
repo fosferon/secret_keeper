@@ -26,11 +26,19 @@ defmodule ExSecrets.Ecto.Encrypted do
   ## Failure behaviour
 
   `load/3` returns `:error` for any failure (bad prefix, truncation, unknown key id, tag
-  failure, JSON failure); it never produces an empty value. `dump/3` returns `:error` when
-  the current key is unavailable, which makes Ecto raise `Ecto.ChangeError` on insert/update.
-  That is intentional: a secret is never written unencrypted. Key rotation: a blob under an
-  old key keeps loading while that key remains in the keyring; it is re-encrypted under the
-  current key the next time the field is written.
+  failure, JSON failure); it never produces an empty value.
+
+  `dump/3` encrypts an `ExSecrets.Value`, a raw binary (`format: :binary`) or a plain map
+  (`format: :json`), so a struct built without a changeset (`%Doc{token: "x"}`,
+  `Ecto.Changeset.change/2`, `insert_all`) is still stored encrypted. For a value of the
+  wrong shape, a map that cannot be JSON-encoded, or an unavailable current key, `dump/3`
+  raises `ArgumentError` with the fixed message
+  `"ExSecrets.Ecto.Encrypted: cannot dump value (redacted)"`. It does not return `:error`,
+  because Ecto would then raise `Ecto.ChangeError` with the value and the type's params
+  (including the key provider opts) in its message. A secret is never written unencrypted.
+
+  Key rotation: a blob under an old key keeps loading while that key remains in the
+  keyring; it is re-encrypted under the current key the next time the field is written.
   """
   use Ecto.ParameterizedType
 
@@ -38,6 +46,7 @@ defmodule ExSecrets.Ecto.Encrypted do
 
   @magic "ESv2"
   @default_aad "exsecrets:inline:v2"
+  @refusal "ExSecrets.Ecto.Encrypted: cannot dump value (redacted)"
 
   @impl true
   def type(_params), do: :binary
@@ -65,8 +74,14 @@ defmodule ExSecrets.Ecto.Encrypted do
 
   @impl true
   def dump(nil, _dumper, _params), do: {:ok, nil}
+  def dump(%Value{value: value}, _dumper, params), do: seal(value, params)
 
-  def dump(%Value{value: value}, _dumper, %{format: format, aad: aad, key_provider: kp}) do
+  def dump(v, _dumper, params) when is_binary(v) or (is_map(v) and not is_struct(v)),
+    do: seal(v, params)
+
+  def dump(_, _, _), do: refuse()
+
+  defp seal(value, %{format: format, aad: aad, key_provider: kp}) do
     with {:ok, plain} <- encode(format, value),
          {:ok, key_id} <- KeyProvider.current(kp),
          true <- byte_size(key_id) in 1..255,
@@ -74,11 +89,13 @@ defmodule ExSecrets.Ecto.Encrypted do
       {iv, ct, tag} = Cipher.encrypt(key, plain, aad)
       {:ok, <<@magic, byte_size(key_id)::8, key_id::binary, iv::binary, tag::binary, ct::binary>>}
     else
-      _ -> :error
+      _ -> refuse()
     end
   end
 
-  def dump(_, _, _), do: :error
+  # Returning :error would make Ecto raise Ecto.ChangeError, whose message carries the
+  # value and the type params (including the key provider opts). Raise a fixed message.
+  defp refuse, do: raise(ArgumentError, @refusal)
 
   @impl true
   def load(nil, _dumper, _params), do: {:ok, nil}

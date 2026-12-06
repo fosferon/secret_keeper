@@ -72,8 +72,47 @@ defmodule ExSecrets.Ecto.EncryptedTest do
     assert {:ok, _} = Encrypted.cast(Value.wrap(%{"a" => 1}), params(format: :json))
   end
 
-  test "dump of an unencodable json map is :error, not a raise" do
-    assert :error = Encrypted.dump(Value.wrap(%{"a" => {1, 2}}), nil, params(format: :json))
+  @redacted "ExSecrets.Ecto.Encrypted: cannot dump value (redacted)"
+
+  test "dump of an unencodable json map raises the fixed redacted message" do
+    err =
+      assert_raise ArgumentError, fn ->
+        Encrypted.dump(Value.wrap(%{"a" => {"hunter2", 2}}), nil, params(format: :json))
+      end
+
+    assert err.message == @redacted
+  end
+
+  test "raw values written without cast are encrypted and load back" do
+    {:ok, d} = TestRepo.insert(%Doc{token: "hunter2", settings: %{"a" => "hunter2"}})
+    raw = TestRepo.query!("SELECT token, settings FROM ex_secrets_inline_docs").rows |> hd()
+    for col <- raw, do: assert(<<"ESv2", 2, "k1", _::binary>> = col) && refute(col =~ "hunter2")
+    loaded = TestRepo.get!(Doc, d.id)
+    assert Value.reveal(loaded.token) == "hunter2"
+    assert Value.reveal(loaded.settings) == %{"a" => "hunter2"}
+
+    {:ok, _} = loaded |> Ecto.Changeset.change(token: "hunter3") |> TestRepo.update()
+    [[tok]] = TestRepo.query!("SELECT token FROM ex_secrets_inline_docs").rows
+    refute tok =~ "hunter3"
+    assert Value.reveal(TestRepo.get!(Doc, d.id).token) == "hunter3"
+
+    {1, _} = TestRepo.insert_all(Doc, [%{token: "hunter4", settings: %{"b" => 1}}])
+    toks = TestRepo.all(Doc) |> Enum.map(&Value.reveal(&1.token)) |> Enum.sort()
+    assert toks == ["hunter3", "hunter4"]
+    refute inspect(TestRepo.query!("SELECT token FROM ex_secrets_inline_docs").rows) =~ "hunter4"
+  end
+
+  test "a wrong-shape value raises without the value or the key provider opts" do
+    key_text = :binary.copy("a", 32)
+
+    for doc <- [%Doc{token: %{"hunter2" => 1}}, %Doc{settings: "hunter2"}, %Doc{token: 12_345}] do
+      err = assert_raise ArgumentError, fn -> TestRepo.insert(doc) end
+      assert err.message == @redacted
+      msg = Exception.message(err)
+
+      for n <- ["hunter2", "12345", key_text, Base.encode64(key_text), "keys", "TestKeys"],
+          do: refute(msg =~ n)
+    end
   end
 
   test "tampered blob, truncation and bad prefix load as :error" do
@@ -102,16 +141,24 @@ defmodule ExSecrets.Ecto.EncryptedTest do
     assert :error = Encrypted.load(list, nil, p)
   end
 
-  test "dump with unavailable key is :error, wrong value shape is :error" do
-    assert :error =
-             Encrypted.dump(
-               Value.wrap("x"),
-               nil,
-               params(key_provider: {ExSecrets.TestKeys, current: "zz", keys: %{}})
-             )
+  test "dump with unavailable key or wrong value shape raises the redacted message" do
+    missing = params(key_provider: {ExSecrets.TestKeys, current: "zz", keys: %{}})
+    err = assert_raise ArgumentError, fn -> Encrypted.dump(Value.wrap("x"), nil, missing) end
+    assert err.message == @redacted
 
-    assert :error = Encrypted.dump(Value.wrap(%{"a" => 1}), nil, params())
-    assert :error = Encrypted.dump("raw", nil, params())
+    for {v, p} <- [
+          {Value.wrap(%{"a" => 1}), params()},
+          {%{"a" => 1}, params()},
+          {"raw", params(format: :json)},
+          {%URI{}, params(format: :json)},
+          {123, params()}
+        ] do
+      err = assert_raise ArgumentError, fn -> Encrypted.dump(v, nil, p) end
+      assert err.message == @redacted
+    end
+
+    assert {:ok, <<"ESv2", _::binary>>} = Encrypted.dump("raw", nil, params())
+    assert {:ok, <<"ESv2", _::binary>>} = Encrypted.dump(%{"a" => 1}, nil, params(format: :json))
   end
 
   test "blob under an old key still loads while it stays in the keyring" do
