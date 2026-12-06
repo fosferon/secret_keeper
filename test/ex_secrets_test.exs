@@ -280,6 +280,22 @@ defmodule ExSecretsTest do
     refute inspect(TestRepo.all(AuditEvent), limit: :infinity) =~ "hunter2"
   end
 
+  test "a conflicting put inside a caller's transaction does not abort it", %{opts: opts} do
+    assert {:ok, :committed} =
+             TestRepo.transaction(fn ->
+               {:ok, id} = ExSecrets.put({"site", 1}, "smtp", "password", "a", opts)
+
+               assert {:error, :conflict} =
+                        ExSecrets.put({"site", 1}, "smtp", "password", "b", opts)
+
+               assert {:ok, v} = ExSecrets.fetch(id, opts)
+               assert Value.reveal(v) == "a"
+               :committed
+             end)
+
+    assert [%{name: "smtp"}] = TestRepo.all(Secret)
+  end
+
   defp drain(ref, acc) do
     receive do
       {^ref, n, m, meta} -> drain(ref, [{n, m, meta} | acc])

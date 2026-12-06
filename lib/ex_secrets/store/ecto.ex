@@ -70,8 +70,34 @@ defmodule ExSecrets.Store.Ecto do
     |> found()
   end
 
+  # Inside a caller's transaction a unique violation would abort the whole transaction, so
+  # the insert runs in a savepoint (as `ExSecrets` does for touch) and is rolled back to it.
   @impl true
-  def insert(changeset, opts), do: write(:insert, changeset, opts)
+  def insert(changeset, opts) do
+    repo = repo!(opts)
+
+    if repo.in_transaction?() do
+      repo.query!("SAVEPOINT ex_secrets_insert")
+
+      try do
+        case write(:insert, changeset, opts) do
+          {:ok, _} = ok ->
+            repo.query!("RELEASE SAVEPOINT ex_secrets_insert")
+            ok
+
+          error ->
+            repo.query!("ROLLBACK TO SAVEPOINT ex_secrets_insert")
+            error
+        end
+      rescue
+        e ->
+          _ = repo.query("ROLLBACK TO SAVEPOINT ex_secrets_insert")
+          reraise e, __STACKTRACE__
+      end
+    else
+      write(:insert, changeset, opts)
+    end
+  end
 
   @impl true
   def update(changeset, opts), do: write(:update, changeset, opts)
