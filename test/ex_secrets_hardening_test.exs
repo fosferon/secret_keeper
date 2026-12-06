@@ -153,9 +153,47 @@ defmodule ExSecretsHardeningTest do
       assert {:error, :invalid} = ExSecrets.lookup(owner, name, o)
     end
 
+    assert is_binary(id)
+  end
+
+  test "a denied lookup is :unauthorized whether or not the secret exists", %{opts: o} do
+    {:ok, _} = ExSecrets.put({"site", 7}, "smtp", "password", "x", o)
     before = length(audits())
-    assert {:error, :unauthorized} = ExSecrets.lookup({"site", 7}, "smtp", [actor: :bob] ++ o)
-    assert [%{action: "denied", reason: "lookup", secret_id: ^id}] = Enum.drop(audits(), before)
+    bob = [actor: :bob] ++ o
+    assert {:error, :unauthorized} = ExSecrets.lookup({"site", 7}, "smtp", bob)
+    assert {:error, :unauthorized} = ExSecrets.lookup({"site", 7}, "nope", bob)
+    assert {:error, :unauthorized} = ExSecrets.lookup({"site", 99}, "smtp", bob)
+
+    rows = Enum.drop(audits(), before)
+    assert length(rows) == 3
+
+    for r <- rows do
+      assert %{action: "denied", reason: "lookup", secret_id: nil, owner_type: "site"} = r
+    end
+  end
+
+  test "the missing key provider warning fires only where a key is needed" do
+    o = [repo: TestRepo]
+    keyed = [repo: TestRepo, key_provider: TestKeys.config()]
+    {:ok, id} = ExSecrets.put({"site", 1}, "a", "password", "x", keyed)
+    warn = "no :key_provider configured"
+
+    for f <- [
+          fn -> ExSecrets.lookup({"site", 1}, "a", o) end,
+          fn -> ExSecrets.orphans("site", [], o) end,
+          fn -> ExSecrets.delete(Ecto.UUID.generate(), o) end
+        ],
+        do: refute(capture_log(f) =~ warn)
+
+    for f <- [
+          fn -> ExSecrets.put({"site", 1}, "b", "password", "x", o) end,
+          fn -> ExSecrets.update(id, "y", o) end,
+          fn -> ExSecrets.fetch(id, o) end,
+          fn -> ExSecrets.describe(id, o) end,
+          fn -> ExSecrets.rewrap("k1", "k2", o) end,
+          fn -> ExSecrets.key_status(o) end
+        ],
+        do: assert(capture_log(f) =~ warn)
   end
 
   test "orphans validates and returns tagged tuples", %{opts: o} do

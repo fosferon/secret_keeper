@@ -193,7 +193,8 @@ fails the fetch. A fetch that fails with `:decryption_failed` or `:key_unavailab
 warning with the secret id and the reason.
 
 `key_status/1` and `describe/2`'s `key_available` decrypt nothing and write no audit row.
-`ExSecrets` logs a warning on every call while no `:key_provider` is configured.
+While no `:key_provider` is configured, every call that needs a key (`put`, `update`,
+`fetch`, `describe`, `rewrap`, `key_status`) logs a warning.
 
 Map values are stored as JSON, so they come back with string keys, and values that are not
 JSON types come back converted: atoms and dates become strings. A map that cannot be
@@ -272,7 +273,8 @@ Actions:
 - `rewrap_failed` (reason is the error atom)
 
 An unauthorized `fetch` writes `fetch_failed` with reason `unauthorized`. `lookup` is policed
-as `describe`; a denied lookup writes `denied` with reason `lookup`.
+as `describe` before the table is read, so a denied actor gets `:unauthorized` whether or
+not the secret exists; it writes `denied` with reason `lookup` and no secret id.
 
 Each action also runs inside `:telemetry.span([:ex_secrets, action], ...)`. The metadata is
 limited to `secret_id`, `owner_type`, `action` and `result`.

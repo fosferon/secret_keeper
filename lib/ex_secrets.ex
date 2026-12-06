@@ -64,6 +64,7 @@ defmodule ExSecrets do
 
   def put(owner, name, secret_type, value, opts) do
     cfg = config(opts)
+    warn_no_provider(cfg)
     {type, owner_id} = owner_parts(owner)
     meta = %{secret_id: nil, owner_type: type, action: :put}
 
@@ -106,6 +107,7 @@ defmodule ExSecrets do
 
   def update(id, value, opts) do
     cfg = config(opts)
+    warn_no_provider(cfg)
     meta = %{secret_id: safe_id(id), owner_type: nil, action: :update}
 
     traced(:update, meta, fn ->
@@ -153,6 +155,7 @@ defmodule ExSecrets do
 
   def fetch(id, opts) do
     cfg = config(opts)
+    warn_no_provider(cfg)
     meta = %{secret_id: safe_id(id), owner_type: nil, action: :fetch}
 
     traced(:fetch, meta, fn ->
@@ -195,6 +198,7 @@ defmodule ExSecrets do
 
   def key_status(opts) do
     cfg = config(opts)
+    warn_no_provider(cfg)
 
     case KeyProvider.current_key(cfg.key_provider) do
       {:ok, _} -> :ok
@@ -214,6 +218,7 @@ defmodule ExSecrets do
 
   def describe(id, opts) do
     cfg = config(opts)
+    warn_no_provider(cfg)
     meta = %{secret_id: safe_id(id), owner_type: nil, action: :describe}
 
     traced(:describe, meta, fn ->
@@ -237,7 +242,9 @@ defmodule ExSecrets do
 
   @doc """
   The id of the secret named `name` for `owner`, or `{:error, :not_found}`. Policy action
-  `:describe`; a denial audits `denied` with reason `lookup`. Decrypts nothing.
+  `:describe` with meta `%{owner_type, owner_id, name}`, checked before the store is read, so
+  a denied actor gets `:unauthorized` whether or not the secret exists; a denial audits
+  `denied` with reason `lookup` and no secret id. Decrypts nothing.
   """
   @spec lookup(owner, String.t(), keyword) ::
           {:ok, Ecto.UUID.t()} | {:error, :not_found | :invalid | :unauthorized}
@@ -252,27 +259,27 @@ defmodule ExSecrets do
     traced(:lookup, meta, fn ->
       with :ok <- require_repo(cfg),
            true <- Enum.all?([type, owner_id, name], &clean_text?/1) || {:error, :invalid},
+           :ok <- authorize_lookup(cfg, opts, type, owner_id, name),
            {:ok, secret} <-
              cfg.store.get_by_owner_name(type, owner_id, name, cfg.store_opts) do
-        meta = %{meta | secret_id: secret.id, owner_type: secret.owner_type}
-
-        case authorize_lookup(cfg, opts, secret) do
-          :ok -> {{:ok, secret.id}, meta}
-          {:error, reason} -> {{:error, reason}, meta}
-        end
+        {{:ok, secret.id}, %{meta | secret_id: secret.id, owner_type: secret.owner_type}}
       else
         {:error, reason} -> {{:error, reason}, meta}
       end
     end)
   end
 
-  defp authorize_lookup(cfg, opts, secret) do
-    case cfg.policy.authorize(Keyword.get(opts, :actor, :system), :describe, meta_for(secret)) do
+  # Authorised before the store is read, so a denial does not reveal whether the secret
+  # exists; the audit row carries the owner but no secret id.
+  defp authorize_lookup(cfg, opts, type, owner_id, name) do
+    meta = %{owner_type: type, owner_id: owner_id, name: name}
+
+    case cfg.policy.authorize(Keyword.get(opts, :actor, :system), :describe, meta) do
       :ok ->
         :ok
 
       _ ->
-        audit(cfg, opts, :denied, secret, "lookup")
+        audit(cfg, opts, :denied, %Secret{owner_type: type, owner_id: owner_id}, "lookup")
         {:error, :unauthorized}
     end
   end
@@ -363,6 +370,7 @@ defmodule ExSecrets do
 
   def rewrap(from_key_id, to_key_id, opts) do
     cfg = config(opts)
+    warn_no_provider(cfg)
     meta = %{secret_id: nil, owner_type: nil, action: :rewrap}
 
     traced(:rewrap, meta, fn ->
@@ -478,8 +486,6 @@ defmodule ExSecrets do
     repo = get.(:repo)
     key_provider = get.(:key_provider)
 
-    if is_nil(key_provider), do: Logger.warning("ex_secrets: no :key_provider configured")
-
     %{
       repo: repo,
       key_provider: key_provider,
@@ -494,6 +500,13 @@ defmodule ExSecrets do
     do: match?({:ok, _}, KeyProvider.fetch(key_id, cfg.key_provider))
 
   defp key_available?(_cfg, _secret), do: false
+
+  # Called only on paths that need a key (put, update, fetch, rewrap, key_status and
+  # describe's key_available), once per call.
+  defp warn_no_provider(%{key_provider: nil}),
+    do: Logger.warning("ex_secrets: no :key_provider configured")
+
+  defp warn_no_provider(_cfg), do: :ok
 
   defp require_repo(%{repo: repo}) when is_atom(repo) and not is_nil(repo), do: :ok
   defp require_repo(_), do: {:error, :invalid}
