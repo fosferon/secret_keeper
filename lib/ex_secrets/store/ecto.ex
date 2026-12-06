@@ -1,0 +1,103 @@
+defmodule ExSecrets.Store.Ecto do
+  @moduledoc "Default `ExSecrets.Store`: plain Ecto calls against `opts[:repo]`, honouring `opts[:prefix]`."
+  @behaviour ExSecrets.Store
+
+  import Ecto.Query
+  alias ExSecrets.Secret
+
+  @impl true
+  def get(id, opts) do
+    repo = repo!(opts)
+
+    case Ecto.UUID.cast(id) do
+      {:ok, uuid} -> found(repo.get(Secret, uuid, rp(opts)))
+      :error -> {:error, :not_found}
+    end
+  end
+
+  @impl true
+  def get_by_owner_name(owner_type, owner_id, name, opts) do
+    repo = repo!(opts)
+    owner_id = to_string(owner_id)
+
+    Secret
+    |> where([s], s.owner_type == ^owner_type and s.owner_id == ^owner_id and s.name == ^name)
+    |> repo.one(rp(opts))
+    |> found()
+  end
+
+  @impl true
+  def insert(changeset, opts), do: write(:insert, changeset, opts)
+
+  @impl true
+  def update(changeset, opts), do: write(:update, changeset, opts)
+
+  @impl true
+  def delete(%Secret{} = secret, opts) do
+    repo = repo!(opts)
+
+    try do
+      {:ok, repo.delete!(secret, rp(opts))}
+    rescue
+      Ecto.StaleEntryError -> {:error, :not_found}
+    end
+  end
+
+  @impl true
+  def touch(%Secret{id: id}, opts) do
+    repo = repo!(opts)
+    now = DateTime.utc_now()
+
+    query =
+      from(s in Secret,
+        where: s.id == ^id,
+        select: s,
+        update: [inc: [use_count: 1], set: [last_used_at: ^now]]
+      )
+
+    case repo.update_all(query, [], rp(opts)) do
+      {1, [secret]} -> {:ok, secret}
+      _ -> {:error, :not_found}
+    end
+  end
+
+  @impl true
+  def list_by_key_id(key_id, opts) do
+    repo = repo!(opts)
+
+    {:ok,
+     Secret
+     |> where([s], s.key_id == ^key_id)
+     |> order_by([s], s.inserted_at)
+     |> repo.all(rp(opts))}
+  end
+
+  @impl true
+  def transaction(fun, opts), do: repo!(opts).transaction(fun)
+
+  defp write(op, changeset, opts) do
+    case apply(repo!(opts), op, [changeset, rp(opts)]) do
+      {:ok, secret} ->
+        {:ok, secret}
+
+      {:error, %Ecto.Changeset{} = cs} ->
+        if conflict?(cs), do: {:error, :conflict}, else: {:error, cs}
+    end
+  end
+
+  defp conflict?(%Ecto.Changeset{errors: errors}) do
+    Enum.any?(errors, fn {_field, {_msg, meta}} -> meta[:constraint] == :unique end)
+  end
+
+  defp found(nil), do: {:error, :not_found}
+  defp found(secret), do: {:ok, secret}
+
+  defp repo!(opts), do: Keyword.fetch!(opts, :repo)
+
+  defp rp(opts) do
+    case Keyword.get(opts, :prefix) do
+      nil -> []
+      prefix -> [prefix: prefix]
+    end
+  end
+end
