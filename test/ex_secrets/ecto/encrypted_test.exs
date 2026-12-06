@@ -1,0 +1,123 @@
+defmodule ExSecrets.Ecto.EncryptedTest do
+  use ExSecrets.DataCase
+  alias ExSecrets.{Cipher, Value}
+  alias ExSecrets.Ecto.Encrypted
+
+  @k1 Cipher.random_key()
+  @k2 Cipher.random_key()
+  @cfg {ExSecrets.TestKeys, current: "k1", keys: %{"k1" => @k1, "k2" => @k2}}
+
+  defmodule Doc do
+    use Ecto.Schema
+
+    @cfg {ExSecrets.TestKeys,
+          current: "k1", keys: %{"k1" => :binary.copy("a", 32), "k2" => :binary.copy("b", 32)}}
+
+    schema "ex_secrets_inline_docs" do
+      field(:token, ExSecrets.Ecto.Encrypted, key_provider: @cfg, aad: "doc:token")
+
+      field(:settings, ExSecrets.Ecto.Encrypted,
+        format: :json,
+        key_provider: @cfg,
+        aad: "doc:settings"
+      )
+    end
+  end
+
+  setup do
+    TestRepo.query!(
+      "CREATE TABLE ex_secrets_inline_docs (id bigserial primary key, token bytea, settings bytea)"
+    )
+
+    :ok
+  end
+
+  defp params(opts \\ []), do: Encrypted.init(Keyword.merge([key_provider: @cfg], opts))
+
+  test "round trips binary and json through a real schema, redacted on inspect" do
+    {:ok, d} =
+      %Doc{token: Value.wrap("s3cret"), settings: Value.wrap(%{"a" => 1})}
+      |> TestRepo.insert()
+
+    raw = TestRepo.query!("SELECT token FROM ex_secrets_inline_docs").rows |> hd() |> hd()
+    assert <<"ESv2", 2, "k1", _::binary>> = raw
+    refute raw =~ "s3cret"
+
+    loaded = TestRepo.get!(Doc, d.id)
+    assert Value.reveal(loaded.token) == "s3cret"
+    assert Value.reveal(loaded.settings) == %{"a" => 1}
+    refute inspect(loaded) =~ "s3cret"
+    assert inspect(loaded) =~ "redacted"
+  end
+
+  test "nil round trips" do
+    assert {:ok, nil} = Encrypted.dump(nil, nil, params())
+    assert {:ok, nil} = Encrypted.load(nil, nil, params())
+  end
+
+  test "cast" do
+    assert {:ok, %Value{}} = Encrypted.cast("x", params())
+    assert {:ok, %Value{}} = Encrypted.cast(%{"a" => 1}, params(format: :json))
+    v = Value.wrap("x")
+    assert {:ok, ^v} = Encrypted.cast(v, params())
+    assert :error = Encrypted.cast(%{"a" => 1}, params())
+    assert :error = Encrypted.cast("x", params(format: :json))
+    assert :error = Encrypted.cast(%URI{}, params(format: :json))
+    assert :error = Encrypted.cast(123, params())
+  end
+
+  test "tampered blob, truncation and bad prefix load as :error" do
+    {:ok, blob} = Encrypted.dump(Value.wrap("x"), nil, params())
+    size = byte_size(blob)
+    <<head::binary-size(size - 1), last>> = blob
+    assert :error = Encrypted.load(<<head::binary, Bitwise.bxor(last, 1)>>, nil, params())
+    assert :error = Encrypted.load(binary_part(blob, 0, 10), nil, params())
+    assert :error = Encrypted.load("XXXX" <> binary_part(blob, 4, size - 4), nil, params())
+    assert :error = Encrypted.load("", nil, params())
+  end
+
+  test "unknown key id and wrong aad load as :error" do
+    {:ok, blob} = Encrypted.dump(Value.wrap("x"), nil, params())
+    other = {ExSecrets.TestKeys, current: "k2", keys: %{"k2" => @k2}}
+    assert :error = Encrypted.load(blob, nil, params(key_provider: other))
+    assert :error = Encrypted.load(blob, nil, params(aad: "different"))
+    assert {:ok, %Value{}} = Encrypted.load(blob, nil, params())
+  end
+
+  test "json load failures are :error" do
+    p = params(format: :json)
+    {:ok, bin} = Encrypted.dump(Value.wrap("not json"), nil, params())
+    assert :error = Encrypted.load(bin, nil, p)
+    {:ok, list} = Encrypted.dump(Value.wrap("[1,2]"), nil, params())
+    assert :error = Encrypted.load(list, nil, p)
+  end
+
+  test "dump with unavailable key is :error, wrong value shape is :error" do
+    assert :error =
+             Encrypted.dump(
+               Value.wrap("x"),
+               nil,
+               params(key_provider: {ExSecrets.TestKeys, current: "zz", keys: %{}})
+             )
+
+    assert :error = Encrypted.dump(Value.wrap(%{"a" => 1}), nil, params())
+    assert :error = Encrypted.dump("raw", nil, params())
+  end
+
+  test "blob under an old key still loads while it stays in the keyring" do
+    old = {ExSecrets.TestKeys, current: "k1", keys: %{"k1" => @k1, "k2" => @k2}}
+    new = {ExSecrets.TestKeys, current: "k2", keys: %{"k1" => @k1, "k2" => @k2}}
+    {:ok, blob} = Encrypted.dump(Value.wrap("x"), nil, params(key_provider: old))
+    assert {:ok, v} = Encrypted.load(blob, nil, params(key_provider: new))
+    assert Value.reveal(v) == "x"
+    {:ok, blob2} = Encrypted.dump(Value.wrap("x"), nil, params(key_provider: new))
+    assert <<"ESv2", 2, "k2", _::binary>> = blob2
+  end
+
+  test "equal? compares revealed values" do
+    assert Encrypted.equal?(Value.wrap("a"), Value.wrap("a"), params())
+    refute Encrypted.equal?(Value.wrap("a"), Value.wrap("b"), params())
+    assert Encrypted.equal?(nil, nil, params())
+    refute Encrypted.equal?(nil, Value.wrap("a"), params())
+  end
+end
