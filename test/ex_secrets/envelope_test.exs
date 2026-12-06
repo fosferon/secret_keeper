@@ -36,6 +36,15 @@ defmodule ExSecrets.EnvelopeTest do
     assert {:error, :invalid} = Envelope.seal(base(), %Value{value: 5}, TestKeys.config())
   end
 
+  test "open refuses a row whose format is not v2" do
+    cfg = TestKeys.config()
+    sealed = seal!(base(), "hunter2", cfg)
+    assert {:ok, _} = Envelope.open(sealed, cfg)
+
+    for f <- ["v1", "mobus_v1", nil, "V2"],
+        do: assert({:error, :decryption_failed} = Envelope.open(%{sealed | format: f}, cfg))
+  end
+
   test "unencodable maps are :invalid, never a raise" do
     cfg = TestKeys.config()
     assert {:error, :invalid} = Envelope.seal(base(), Value.wrap(%{{"hunter2"} => 1}), cfg)

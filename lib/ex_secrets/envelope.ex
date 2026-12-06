@@ -47,13 +47,17 @@ defmodule ExSecrets.Envelope do
 
   @spec open(Secret.t(), config) ::
           {:ok, Value.t()} | {:error, :decryption_failed | :key_unavailable}
-  def open(%Secret{} = s, config) do
+  def open(%Secret{format: "v2"} = s, config) do
     with {:ok, dek} <- unwrap(s, config),
          {:ok, plain} <- Cipher.decrypt(dek, s.iv, s.ciphertext, s.tag, payload_aad(s)),
          {:ok, term} <- decode(plain, s.payload_format) do
       {:ok, Value.wrap(term)}
     end
   end
+
+  # Any other format (a legacy row, a tampered column) is refused explicitly rather than
+  # being decrypted under v2 rules.
+  def open(%Secret{}, _config), do: {:error, :decryption_failed}
 
   @spec rewrap(Secret.t(), String.t(), config) ::
           {:ok, Secret.t()} | {:error, :decryption_failed | :key_unavailable}
