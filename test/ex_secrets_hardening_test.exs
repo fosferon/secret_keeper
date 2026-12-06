@@ -102,6 +102,62 @@ defmodule ExSecretsHardeningTest do
              ExSecrets.put({"site", 1}, "n", "t", "x", [metadata: %{"k" => {1}}] ++ o)
   end
 
+  test "non-list opts are :invalid on every public function", %{opts: o} do
+    {:ok, id} = ExSecrets.put({"site", 1}, "a", "password", "x", o)
+
+    for bad <- [:system, %{repo: TestRepo}, "opts", nil] do
+      assert {:error, :invalid} = ExSecrets.put({"site", 1}, "b", "password", "x", bad)
+      assert {:error, :invalid} = ExSecrets.update(id, "y", bad)
+      assert {:error, :invalid} = ExSecrets.fetch(id, bad)
+      assert {:error, :invalid} = ExSecrets.describe(id, bad)
+      assert {:error, :invalid} = ExSecrets.delete(id, bad)
+      assert {:error, :invalid} = ExSecrets.orphans("site", [], bad)
+      assert {:error, :invalid} = ExSecrets.rewrap("k1", "k2", bad)
+      assert {:error, :invalid} = ExSecrets.key_status(bad)
+      assert {:error, :invalid} = ExSecrets.lookup({"site", 1}, "a", bad)
+    end
+
+    assert {:ok, v} = ExSecrets.fetch(id, o)
+    assert Value.reveal(v) == "x"
+  end
+
+  test "lookup finds a secret id by owner and name, policed as :describe", %{opts: o} do
+    {:ok, id} = ExSecrets.put({"site", 7}, "smtp", "password", "x", o)
+    ref = make_ref()
+    parent = self()
+
+    :telemetry.attach(
+      "l-#{inspect(ref)}",
+      [:ex_secrets, :lookup, :stop],
+      fn _, _, m, _ -> send(parent, {ref, m}) end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach("l-#{inspect(ref)}") end)
+
+    assert {:ok, ^id} = ExSecrets.lookup({"site", 7}, "smtp", o)
+    assert_receive {^ref, %{result: :ok, secret_id: ^id, owner_type: "site", action: :lookup}}
+    assert {:ok, ^id} = ExSecrets.lookup({"site", "7"}, "smtp", o)
+    assert {:error, :not_found} = ExSecrets.lookup({"site", 8}, "smtp", o)
+    assert {:error, :not_found} = ExSecrets.lookup({"site", 7}, "imap", o)
+    assert_receive {^ref, %{result: :not_found}}
+
+    for {owner, name} <- [
+          {{"site", 7}, :smtp},
+          {:site, "smtp"},
+          {{"site", %{}}, "smtp"},
+          {{"site", 7}, "a\0b"},
+          {{"site", <<0xFF>>}, "smtp"},
+          {{"si\0te", 7}, "smtp"}
+        ] do
+      assert {:error, :invalid} = ExSecrets.lookup(owner, name, o)
+    end
+
+    before = length(audits())
+    assert {:error, :unauthorized} = ExSecrets.lookup({"site", 7}, "smtp", [actor: :bob] ++ o)
+    assert [%{action: "denied", reason: "lookup", secret_id: ^id}] = Enum.drop(audits(), before)
+  end
+
   test "orphans validates and returns tagged tuples", %{opts: o} do
     {:ok, _} = ExSecrets.put({"site", 2}, "a", "password", "x", o)
     assert {:ok, [%{owner_id: "2"}]} = ExSecrets.orphans("site", [1], o)

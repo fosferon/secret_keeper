@@ -14,9 +14,10 @@ defmodule ExSecrets do
 
   Every function returns `{:error, atom}` on failure, always one of `:not_found`,
   `:decryption_failed`, `:key_unavailable`, `:unauthorized`, `:invalid`, `:conflict`
-  (anything else is reported as `:invalid`); none raises on bad input. The one exception is
+  (anything else is reported as `:invalid`); none raises on bad input, and a non-list `opts`
+  is `{:error, :invalid}`. The one exception is
   `rewrap/3`, which can return `{:error, {:partial, done_count, reason}}` after a mid-run failure.
-  Each action (`put`, `update`, `fetch`, `describe`, `delete`, `orphans`) is wrapped in
+  Each action (`put`, `update`, `fetch`, `describe`, `lookup`, `delete`, `orphans`) is wrapped in
   `:telemetry.span([:ex_secrets, action], ...)` (`rewrap` included; a partial failure reports the inner reason as `result`) with metadata limited to `secret_id`,
   `owner_type`, `action` and `result`.
 
@@ -57,7 +58,10 @@ defmodule ExSecrets do
   @doc "Seals and stores `value` (binary or plain map). Options: `:actor`, `:metadata`."
   @spec put(owner, String.t(), String.t(), binary | map, keyword) ::
           {:ok, Ecto.UUID.t()} | {:error, reason}
-  def put(owner, name, secret_type, value, opts \\ []) do
+  def put(owner, name, secret_type, value, opts \\ [])
+  def put(_, _, _, _, opts) when not is_list(opts), do: {:error, :invalid}
+
+  def put(owner, name, secret_type, value, opts) do
     cfg = config(opts)
     {type, owner_id} = owner_parts(owner)
     meta = %{secret_id: nil, owner_type: type, action: :put}
@@ -96,7 +100,10 @@ defmodule ExSecrets do
 
   @doc "Re-encrypts `id` with `value` under a new DEK and IVs, in one locking transaction."
   @spec update(String.t(), binary | map, keyword) :: {:ok, Ecto.UUID.t()} | {:error, reason}
-  def update(id, value, opts \\ []) do
+  def update(id, value, opts \\ [])
+  def update(_, _, opts) when not is_list(opts), do: {:error, :invalid}
+
+  def update(id, value, opts) do
     cfg = config(opts)
     meta = %{secret_id: safe_id(id), owner_type: nil, action: :update}
 
@@ -140,7 +147,10 @@ defmodule ExSecrets do
 
   @doc "Decrypts `id` into an `ExSecrets.Value`; touches the row (best-effort) on success."
   @spec fetch(String.t(), keyword) :: {:ok, Value.t()} | {:error, reason}
-  def fetch(id, opts \\ []) do
+  def fetch(id, opts \\ [])
+  def fetch(_, opts) when not is_list(opts), do: {:error, :invalid}
+
+  def fetch(id, opts) do
     cfg = config(opts)
     meta = %{secret_id: safe_id(id), owner_type: nil, action: :fetch}
 
@@ -172,7 +182,10 @@ defmodule ExSecrets do
   row and needs no repo.
   """
   @spec key_status(keyword) :: :ok | {:error, :key_unavailable | :invalid}
-  def key_status(opts \\ []) do
+  def key_status(opts \\ [])
+  def key_status(opts) when not is_list(opts), do: {:error, :invalid}
+
+  def key_status(opts) do
     cfg = config(opts)
 
     with {:ok, key_id} <- KeyProvider.current(cfg.key_provider),
@@ -190,7 +203,10 @@ defmodule ExSecrets do
   key provider. Decrypts nothing, writes no audit row (except `denied`) and does not touch.
   """
   @spec describe(String.t(), keyword) :: {:ok, map} | {:error, reason}
-  def describe(id, opts \\ []) do
+  def describe(id, opts \\ [])
+  def describe(_, opts) when not is_list(opts), do: {:error, :invalid}
+
+  def describe(id, opts) do
     cfg = config(opts)
     meta = %{secret_id: safe_id(id), owner_type: nil, action: :describe}
 
@@ -213,9 +229,57 @@ defmodule ExSecrets do
     end)
   end
 
+  @doc """
+  The id of the secret named `name` for `owner`, or `{:error, :not_found}`. Policy action
+  `:describe`; a denial audits `denied` with reason `lookup`. Decrypts nothing.
+  """
+  @spec lookup(owner, String.t(), keyword) ::
+          {:ok, Ecto.UUID.t()} | {:error, :not_found | :invalid | :unauthorized}
+  def lookup(owner, name, opts \\ [])
+  def lookup(_, _, opts) when not is_list(opts), do: {:error, :invalid}
+
+  def lookup(owner, name, opts) do
+    cfg = config(opts)
+    {type, owner_id} = owner_parts(owner)
+    meta = %{secret_id: nil, owner_type: safe_type(type), action: :lookup}
+
+    traced(:lookup, meta, fn ->
+      with :ok <- require_repo(cfg),
+           true <- Enum.all?([type, owner_id, name], &clean_text?/1) || {:error, :invalid},
+           {:ok, secret} <-
+             cfg.store.get_by_owner_name(type, owner_id, name, cfg.store_opts) do
+        meta = %{meta | secret_id: secret.id, owner_type: secret.owner_type}
+
+        case authorize_lookup(cfg, opts, secret) do
+          :ok -> {{:ok, secret.id}, meta}
+          {:error, reason} -> {{:error, reason}, meta}
+        end
+      else
+        {:error, reason} -> {{:error, reason}, meta}
+      end
+    end)
+  end
+
+  defp authorize_lookup(cfg, opts, secret) do
+    case cfg.policy.authorize(Keyword.get(opts, :actor, :system), :describe, meta_for(secret)) do
+      :ok ->
+        :ok
+
+      _ ->
+        audit(cfg, opts, :denied, secret, "lookup")
+        {:error, :unauthorized}
+    end
+  end
+
+  defp clean_text?(v),
+    do: is_binary(v) and v != "" and String.valid?(v) and not String.contains?(v, <<0>>)
+
   @doc "Deletes `id`."
   @spec delete(String.t(), keyword) :: :ok | {:error, reason}
-  def delete(id, opts \\ []) do
+  def delete(id, opts \\ [])
+  def delete(_, opts) when not is_list(opts), do: {:error, :invalid}
+
+  def delete(id, opts) do
     cfg = config(opts)
     meta = %{secret_id: safe_id(id), owner_type: nil, action: :delete}
 
@@ -242,7 +306,10 @@ defmodule ExSecrets do
   text). Maintenance: applies no policy and deletes nothing.
   """
   @spec orphans(String.t(), [term], keyword) :: {:ok, [map]} | {:error, reason}
-  def orphans(owner_type, existing_owner_ids, opts \\ []) do
+  def orphans(owner_type, existing_owner_ids, opts \\ [])
+  def orphans(_, _, opts) when not is_list(opts), do: {:error, :invalid}
+
+  def orphans(owner_type, existing_owner_ids, opts) do
     cfg = config(opts)
     meta = %{secret_id: nil, owner_type: safe_type(owner_type), action: :orphans}
 
@@ -285,7 +352,10 @@ defmodule ExSecrets do
           {:ok, non_neg_integer}
           | {:error, reason}
           | {:error, {:partial, non_neg_integer, reason}}
-  def rewrap(from_key_id, to_key_id, opts \\ []) do
+  def rewrap(from_key_id, to_key_id, opts \\ [])
+  def rewrap(_, _, opts) when not is_list(opts), do: {:error, :invalid}
+
+  def rewrap(from_key_id, to_key_id, opts) do
     cfg = config(opts)
     meta = %{secret_id: nil, owner_type: nil, action: :rewrap}
 
