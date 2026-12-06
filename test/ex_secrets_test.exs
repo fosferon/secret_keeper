@@ -105,7 +105,7 @@ defmodule ExSecretsTest do
 
     assert Enum.sort(Map.keys(d)) ==
              Enum.sort(
-               ~w(id owner_type owner_id name secret_type key_id metadata use_count last_used_at inserted_at updated_at)a
+               ~w(id owner_type owner_id name secret_type key_id key_available metadata use_count last_used_at inserted_at updated_at)a
              )
 
     assert d.metadata == %{"host" => "h"}
@@ -294,6 +294,41 @@ defmodule ExSecretsTest do
              end)
 
     assert [%{name: "smtp"}] = TestRepo.all(Secret)
+  end
+
+  test "key_status reports whether the current key is usable, without decrypt or audit", %{
+    opts: opts
+  } do
+    {:ok, _} = ExSecrets.put({"site", 1}, "smtp", "password", "a", opts)
+    before = length(audits())
+    assert :ok = ExSecrets.key_status(opts)
+
+    # the current key id resolves but its key is missing from the ring
+    assert {:error, :key_unavailable} =
+             ExSecrets.key_status(key_provider: {TestKeys, current: "k9", keys: %{}})
+
+    assert {:error, :key_unavailable} = ExSecrets.key_status(key_provider: :bogus)
+
+    log =
+      capture_log(fn ->
+        assert {:error, :key_unavailable} = ExSecrets.key_status([])
+      end)
+
+    assert log =~ "ex_secrets: no :key_provider configured"
+    assert length(audits()) == before
+  end
+
+  test "describe reports key_available without decrypting, auditing or touching", %{
+    opts: opts
+  } do
+    {:ok, id} = ExSecrets.put({"site", 1}, "smtp", "password", "a", opts)
+    before = length(audits())
+    assert {:ok, %{key_available: true, use_count: 0}} = ExSecrets.describe(id, opts)
+
+    gone = Keyword.put(opts, :key_provider, {TestKeys, current: "z", keys: %{}})
+    assert {:ok, %{key_available: false}} = ExSecrets.describe(id, gone)
+    assert %{use_count: 0, last_used_at: nil} = TestRepo.get!(Secret, id)
+    assert length(audits()) == before
   end
 
   defp drain(ref, acc) do

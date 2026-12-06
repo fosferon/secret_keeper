@@ -166,7 +166,29 @@ defmodule ExSecrets do
     end)
   end
 
-  @doc "Metadata for `id`; never the value or any crypto field. Policy action `:describe`."
+  @doc """
+  Health check: `:ok` when the current key id resolves and its key can be fetched from the
+  configured provider, else `{:error, :key_unavailable}`. Decrypts nothing, writes no audit
+  row and needs no repo.
+  """
+  @spec key_status(keyword) :: :ok | {:error, :key_unavailable | :invalid}
+  def key_status(opts \\ []) do
+    cfg = config(opts)
+
+    with {:ok, key_id} <- KeyProvider.current(cfg.key_provider),
+         {:ok, _} <- KeyProvider.fetch(key_id, cfg.key_provider) do
+      :ok
+    else
+      _ -> {:error, :key_unavailable}
+    end
+  end
+
+  @doc """
+  Metadata for `id`; never the value or any crypto field. Policy action `:describe`.
+
+  The map includes `key_available`: `true` when the row's `key_id` can be fetched from the
+  key provider. Decrypts nothing, writes no audit row (except `denied`) and does not touch.
+  """
   @spec describe(String.t(), keyword) :: {:ok, map} | {:error, reason}
   def describe(id, opts \\ []) do
     cfg = config(opts)
@@ -178,8 +200,12 @@ defmodule ExSecrets do
         meta = %{meta | secret_id: secret.id, owner_type: secret.owner_type}
 
         case authorize(cfg, opts, :describe, meta_for(secret), secret) do
-          :ok -> {{:ok, describe_map(secret)}, meta}
-          {:error, reason} -> {{:error, reason}, meta}
+          :ok ->
+            {{:ok, Map.put(describe_map(secret), :key_available, key_available?(cfg, secret))},
+             meta}
+
+          {:error, reason} ->
+            {{:error, reason}, meta}
         end
       else
         {:error, reason} -> {{:error, reason}, meta}
@@ -374,16 +400,24 @@ defmodule ExSecrets do
     end
 
     repo = get.(:repo)
+    key_provider = get.(:key_provider)
+
+    if is_nil(key_provider), do: Logger.warning("ex_secrets: no :key_provider configured")
 
     %{
       repo: repo,
-      key_provider: get.(:key_provider),
+      key_provider: key_provider,
       policy: get.(:policy),
       audit_sink: get.(:audit_sink),
       store: get.(:store),
       store_opts: [repo: repo, prefix: get.(:prefix)]
     }
   end
+
+  defp key_available?(cfg, %Secret{key_id: key_id}) when is_binary(key_id),
+    do: match?({:ok, _}, KeyProvider.fetch(key_id, cfg.key_provider))
+
+  defp key_available?(_cfg, _secret), do: false
 
   defp require_repo(%{repo: repo}) when is_atom(repo) and not is_nil(repo), do: :ok
   defp require_repo(_), do: {:error, :invalid}
