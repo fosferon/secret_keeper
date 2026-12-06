@@ -6,8 +6,9 @@ defmodule ExSecrets.Envelope do
   Maps are JSON-encoded, so they round-trip with string keys.
 
   Threat-model note: `name` and `payload_format` are not authenticated. An attacker with SQL
-  write access can swap the names of two secrets of the same owner (and type), or flip
-  `payload_format`, which can only make `open/2` fail or return the other secret's value.
+  write access can swap the names of two secrets of the same owner (a lookup by name then
+  returns the other secret), and flipping `payload_format` can make `open` fail or return the
+  JSON text undecoded.
   """
   alias ExSecrets.{Cipher, KeyProvider, Secret, Value}
 

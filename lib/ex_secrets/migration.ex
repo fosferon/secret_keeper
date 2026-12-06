@@ -1,7 +1,7 @@
 defmodule ExSecrets.Migration do
   @moduledoc """
   Creates (`up/1`) or drops (`down/1`) the `ex_secrets` and `ex_secrets_audit` tables.
-  Call from a host migration. `opts[:prefix]` is passed through to every statement.
+  Call from a host migration. Safe to run more than once. `opts[:prefix]` is passed through to every statement.
   """
   use Ecto.Migration
 
@@ -29,12 +29,21 @@ defmodule ExSecrets.Migration do
       timestamps(type: :utc_datetime_usec)
     end
 
-    create(
-      constraint(:ex_secrets, :ex_secrets_payload_format_check,
-        check: "payload_format IN ('binary','json')",
-        prefix: prefix
-      )
-    )
+    schema = prefix || "public"
+
+    execute("""
+    DO $$ BEGIN
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'ex_secrets_payload_format_check'
+          AND conrelid = '"#{schema}"."ex_secrets"'::regclass
+      ) THEN
+        ALTER TABLE "#{schema}"."ex_secrets"
+          ADD CONSTRAINT ex_secrets_payload_format_check
+          CHECK (payload_format IN ('binary','json'));
+      END IF;
+    END $$;
+    """)
 
     create_if_not_exists(
       unique_index(:ex_secrets, [:owner_type, :owner_id, :name], prefix: prefix)
