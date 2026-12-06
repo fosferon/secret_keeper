@@ -94,6 +94,14 @@ defmodule ExSecretsHardeningTest do
              end)
   end
 
+  test "metadata that Jason cannot encode is :invalid, never a raise", %{opts: o} do
+    assert {:error, :invalid} =
+             ExSecrets.put({"site", 1}, "n", "t", "x", [metadata: %{{"k"} => 1}] ++ o)
+
+    assert {:error, :invalid} =
+             ExSecrets.put({"site", 1}, "n", "t", "x", [metadata: %{"k" => {1}}] ++ o)
+  end
+
   test "orphans validates and returns tagged tuples", %{opts: o} do
     {:ok, _} = ExSecrets.put({"site", 2}, "a", "password", "x", o)
     assert {:ok, [%{owner_id: "2"}]} = ExSecrets.orphans("site", [1], o)

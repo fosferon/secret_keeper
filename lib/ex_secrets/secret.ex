@@ -75,10 +75,16 @@ defmodule ExSecrets.Secret do
 
   defp validate_json_safe(changeset, field) do
     validate_change(changeset, field, fn _, value ->
-      case Jason.encode(value) do
-        {:ok, _} -> []
-        {:error, _} -> [{field, "must be JSON-safe"}]
-      end
+      if json_safe?(value), do: [], else: [{field, "must be JSON-safe"}]
     end)
+  end
+
+  # Jason raises Protocol.UndefinedError on tuple keys/values rather than returning an error.
+  defp json_safe?(value) do
+    match?({:ok, _}, Jason.encode(value))
+  rescue
+    _ -> false
+  catch
+    _, _ -> false
   end
 end
