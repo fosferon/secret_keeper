@@ -83,9 +83,8 @@ defmodule ExSecrets.Ecto.Encrypted do
 
   defp seal(value, %{format: format, aad: aad, key_provider: kp}) do
     with {:ok, plain} <- encode(format, value),
-         {:ok, key_id} <- KeyProvider.current(kp),
-         true <- byte_size(key_id) in 1..255,
-         {:ok, key} <- KeyProvider.fetch(key_id, kp) do
+         {:ok, {key_id, key}} <- KeyProvider.current_key(kp),
+         true <- byte_size(key_id) in 1..255 do
       {iv, ct, tag} = Cipher.encrypt(key, plain, aad)
       {:ok, <<@magic, byte_size(key_id)::8, key_id::binary, iv::binary, tag::binary, ct::binary>>}
     else

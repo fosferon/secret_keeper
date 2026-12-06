@@ -14,6 +14,11 @@ defmodule ExSecrets.KeyProvider.Env do
   end
 
   @impl true
+  def current_key(opts) do
+    with {:ok, %{current: id, keys: keys}} <- load(opts), do: {:ok, {id, Map.fetch!(keys, id)}}
+  end
+
+  @impl true
   def fetch_key(key_id, opts) do
     with {:ok, %{keys: keys}} <- load(opts) do
       case Map.fetch(keys, key_id) do

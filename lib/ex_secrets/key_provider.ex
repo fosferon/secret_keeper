@@ -10,7 +10,42 @@ defmodule ExSecrets.KeyProvider do
   @callback fetch_key(key_id :: String.t(), opts :: keyword) ::
               {:ok, <<_::256>>} | {:error, :key_unavailable}
 
+  @doc """
+  Optional: the current key id and its key in one call, so a provider backed by a file reads
+  it once. `current_key/1` below falls back to `current_key_id/1` + `fetch_key/2` for
+  providers that do not implement it.
+  """
+  @callback current_key(opts :: keyword) ::
+              {:ok, {String.t(), <<_::256>>}} | {:error, :key_unavailable}
+  @optional_callbacks current_key: 1
+
   @type config :: {module(), keyword()}
+
+  @spec current_key(config() | nil) ::
+          {:ok, {String.t(), <<_::256>>}} | {:error, :key_unavailable}
+  def current_key(config \\ nil) do
+    case resolve(config) do
+      {mod, opts} ->
+        Code.ensure_loaded(mod)
+
+        if function_exported?(mod, :current_key, 1) do
+          case mod.current_key(opts) do
+            {:ok, {id, key}} when is_binary(id) ->
+              with {:ok, key} <- validate_key(mod, {:ok, key}), do: {:ok, {id, key}}
+
+            _ ->
+              {:error, :key_unavailable}
+          end
+        else
+          with {:ok, id} <- mod.current_key_id(opts),
+               {:ok, key} <- validate_key(mod, mod.fetch_key(id, opts)),
+               do: {:ok, {id, key}}
+        end
+
+      nil ->
+        {:error, :key_unavailable}
+    end
+  end
 
   @spec current(config() | nil) :: {:ok, String.t()} | {:error, :key_unavailable}
   def current(config \\ nil) do

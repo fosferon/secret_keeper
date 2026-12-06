@@ -196,10 +196,8 @@ defmodule ExSecrets do
   def key_status(opts) do
     cfg = config(opts)
 
-    with {:ok, key_id} <- KeyProvider.current(cfg.key_provider),
-         {:ok, _} <- KeyProvider.fetch(key_id, cfg.key_provider) do
-      :ok
-    else
+    case KeyProvider.current_key(cfg.key_provider) do
+      {:ok, _} -> :ok
       _ -> {:error, :key_unavailable}
     end
   end

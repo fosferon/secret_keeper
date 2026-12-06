@@ -32,6 +32,14 @@ defmodule ExSecrets.KeyProvider.FileTest do
     assert {:ok, <<1, _::binary>>} = KeyProvider.fetch("k0", cfg(path))
   end
 
+  test "current_key answers id and key in one read", %{dir: dir} do
+    path = write(dir, "keys", valid_body())
+    assert {:ok, {"k1", @key32}} = KeyProvider.File.current_key(path: path)
+    assert {:ok, {"k1", @key32}} = KeyProvider.current_key(cfg(path))
+    File.chmod!(path, 0o644)
+    capture_log(fn -> assert {:error, :key_unavailable} = KeyProvider.current_key(cfg(path)) end)
+  end
+
   test "unknown key id is key_unavailable", %{dir: dir} do
     path = write(dir, "keys", valid_body())
     assert {:error, :key_unavailable} = KeyProvider.fetch("nope", cfg(path))

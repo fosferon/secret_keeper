@@ -20,8 +20,7 @@ defmodule ExSecrets.Envelope do
     with {:ok, id} <- canonical_id(id),
          s = %{s | id: id},
          {:ok, payload, format} <- encode(Value.reveal(value)),
-         {:ok, key_id} <- KeyProvider.current(config),
-         {:ok, kek} <- KeyProvider.fetch(key_id, config),
+         {:ok, {key_id, kek}} <- KeyProvider.current_key(config),
          true <- valid_identity?(s) or {:error, :invalid} do
       dek = Cipher.random_key()
       {dek_iv, wrapped, dek_tag} = Cipher.encrypt(kek, dek, wrap_aad(id, key_id))
