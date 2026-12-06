@@ -1,0 +1,34 @@
+{
+  "generator": "Lt.Vault (Cloak 1.1.4) in lt_umbrella, MIX_ENV=test beams",
+  "keys": {
+    "AES.CTR.V1": {
+      "cipher": "aes_ctr",
+      "key": "YW3QAX93WiBYt7ZxZTVLPiAySoW5+8Qh/sI2gRs9OkI="
+    },
+    "AES.GCM.V1": {
+      "cipher": "aes_gcm",
+      "key": "j/u8GSnTfe+NG3L3bkVJClH7K//fJYzmrmEsgsxO4ZI="
+    }
+  },
+  "records": [
+    {
+      "blob": "AQpBRVMuR0NNLlYxBPjLyGYJRjXqG7xyiVBKxOiO7RUebFZbFLlvP6zbxtCzV6Pcs9VoIIVeImSWyqBDfj6O3Su61uku",
+      "description": "Lt.Encrypted.String (AES.GCM.V1)",
+      "plaintext": "Zml4dHVyZS1vYXV0aC10b2tlbi3DqeKckw==",
+      "source": "Lt.Encrypted.String.dump/1"
+    },
+    {
+      "blob": "AQpBRVMuR0NNLlYxl5cIZv017Ut+oe49mA6AS8y7d1kJCsOEtUFyp4v+/NZL+Wt0r22V2N8tpvlTfSudttgfuHN5R8NWVp3y2omut9j6tUYZacujHBDGZl32NLbtST6zJ3R2RB9AM9HhIAl5",
+      "description": "Lt.Encrypted.Map (AES.GCM.V1, JSON text)",
+      "plaintext": "eyJwYXNzd29yZCI6ImZpeHR1cmUtcGFzcyIsInBvcnQiOjU4NywidXNlcm5hbWUiOiJmaXh0dXJlLXVzZXIifQ==",
+      "source": "Lt.Encrypted.Map.dump/1"
+    },
+    {
+      "blob": "AQpBRVMuQ1RSLlYx+iDLCPbHFfDDz2dV3TnZmpndLJd5Rk9ikTEn6V4UAmU=",
+      "description": "legacy retired cipher (AES.CTR.V1)",
+      "plaintext": "bGVnYWN5LWN0ci12YWx1ZQ==",
+      "source": "Lt.Vault.encrypt!(value, :retired)"
+    }
+  ],
+  "warning": "TEST-ONLY. Keys are throwaway keys generated for this fixture; they protect nothing real."
+}

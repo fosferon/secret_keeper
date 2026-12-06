@@ -1,0 +1,96 @@
+{
+  "generator": "MobusCore.Vault.Encryption.encrypt_payload/2 (mobus_umbrella, MIX_ENV=test beams)",
+  "master_key": "uVUiBnglaymTIXBMA1g6o0mqweW22r1O1leKiLFI+V0=",
+  "records": [
+    {
+      "description": "binary payload",
+      "expected_payload_format": "binary",
+      "input": {
+        "name": "smtp.fixture",
+        "payload": "s3cr3t-binary-payload",
+        "secret_type": "comms.account.smtp",
+        "tenant_id": "tenant-fixture",
+        "user_id": "00000000-0000-0000-0000-000000000001"
+      },
+      "stored": {
+        "encrypted_payload": "7pjjgLdJuXYZZtJ8jpwdIapvW1fu",
+        "key_part_metadata": {
+          "aad": "XqCSKbVl6DVERRJnujCvqmcNl9pY7Ne6MTtJXDRxhi4=",
+          "auth_tag": "EdRrRSHntdboHJcEsVq8jw==",
+          "iv": "DPJOFrwvcxXjycA8"
+        },
+        "metadata": {
+          "aad": "LbtSKx2ijk2nEUZO6+J1XTkF1tL/nPDflavbtngNN1M=",
+          "algorithm": "aes-256-gcm",
+          "auth_tag": "/X7hk87IDHGrHwgAYwNVgw==",
+          "iv": "HCpXGX+HQM2nWQhP",
+          "payload_format": "binary"
+        },
+        "wrapped_key": "crVtNTk0uD1r/++PgZq/1Y6spQbCP5GsmuDSc85fFa8="
+      }
+    },
+    {
+      "description": "map payload (json)",
+      "expected_payload_format": "json",
+      "input": {
+        "name": "imap.fixture",
+        "payload": {
+          "password": "fixture-pass",
+          "port": 993,
+          "username": "fixture-user"
+        },
+        "secret_type": "comms.account.imap",
+        "tenant_id": "tenant-fixture",
+        "user_id": "00000000-0000-0000-0000-000000000001"
+      },
+      "stored": {
+        "encrypted_payload": "x8eiX0uMDFtzxTsJ4BL0G/nnIw55ksq6hX9ttuw5gduZd6JZIt1WpRTyFHqbw48Md7dAcoUpZSfxp4/qspHBPw==",
+        "key_part_metadata": {
+          "aad": "XqCSKbVl6DVERRJnujCvqmcNl9pY7Ne6MTtJXDRxhi4=",
+          "auth_tag": "ZWjsOBwbo72X7w056rYNSQ==",
+          "iv": "obj+RJJJyZg/ePL9"
+        },
+        "metadata": {
+          "aad": "NhXQGG5o7t7MPC0ZHUseknrkecg+IR2T7iy4jcrYfZI=",
+          "algorithm": "aes-256-gcm",
+          "auth_tag": "egvJ5SX8OclQqCrZ98aatQ==",
+          "iv": "UoySyMMwPEYAAoc4",
+          "payload_format": "json"
+        },
+        "wrapped_key": "6JEp1CN2EERd/CrocYkal9eNhWBQ1JLKU6TQ4PHrtyo="
+      }
+    },
+    {
+      "description": "list payload (json, non-map)",
+      "expected_payload_format": "json",
+      "input": {
+        "name": "list.fixture",
+        "payload": [
+          "a",
+          "b",
+          3
+        ],
+        "secret_type": "fixture.list",
+        "tenant_id": "tenant-fixture",
+        "user_id": "00000000-0000-0000-0000-000000000001"
+      },
+      "stored": {
+        "encrypted_payload": "gKh/r4i34QC9D10=",
+        "key_part_metadata": {
+          "aad": "XqCSKbVl6DVERRJnujCvqmcNl9pY7Ne6MTtJXDRxhi4=",
+          "auth_tag": "UYHzzGHxokV5/mkqW3BVWg==",
+          "iv": "OLfT01cz9EPphSic"
+        },
+        "metadata": {
+          "aad": "9TpwhqPvvnuFX15xX/TaDojFnRK7xuzVY/ulLS6yJ6E=",
+          "algorithm": "aes-256-gcm",
+          "auth_tag": "pAqRqqkIuVpmklJniE9bHQ==",
+          "iv": "Vh5iCB+BtoF2y6B5",
+          "payload_format": "json"
+        },
+        "wrapped_key": "kzUpQ7h6mCzfAF6v9U+q72S2KQkGR9eMY/ICLx+lF2o="
+      }
+    }
+  ],
+  "warning": "TEST-ONLY. master_key is a throwaway key generated for this fixture; it protects nothing real."
+}
