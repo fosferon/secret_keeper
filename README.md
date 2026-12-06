@@ -15,15 +15,18 @@ Version 0.1.0. Requires Elixir 1.15 or later and PostgreSQL.
 
 ## Install
 
-The repository is private. Add it as a git dependency:
+The repository is private. Add it as a git dependency (fetched over HTTPS):
 
 ```elixir
 def deps do
   [
-    {:ex_secrets, git: "git@github.com:fosferon/ex_secrets.git", tag: "v0.1.0"}
+    {:ex_secrets, github: "fosferon/ex_secrets", tag: "v0.1.0"}
   ]
 end
 ```
+
+The machine running `mix deps.get` needs HTTPS credentials for the repository (a git
+credential helper or a token).
 
 ## Configure
 
@@ -55,7 +58,8 @@ mix ex_secrets.gen.key /etc/myapp/secrets.keyring
 ```
 
 This creates the keyring file with mode 0600 and prints the new key id. It never prints key
-material. The first key in a new file is the current key.
+material. The first key in a new file is the current key. A missing parent directory is
+created with mode 0700; an existing directory is left as it is.
 
 The keyring file is plain text:
 
@@ -70,6 +74,61 @@ To add a key later, run the same command again. A new key becomes current only w
 ```
 mix ex_secrets.gen.key /etc/myapp/secrets.keyring --id 2027a --make-current
 ```
+
+If a run is interrupted it can leave `<path>.lock` behind, and later runs refuse to start.
+Check that no other `ex_secrets.gen.key` run is active, then remove the lock file.
+
+### File ownership
+
+The keyring file must be owned by the OS user the application runs as, with mode 0600. The
+File provider refuses a file with any group or other bit, so "owned by root, readable by the
+service user" cannot work: the service user can only read it as the owner.
+
+`gen.key` writes a new file every time (temp file, then rename), even when it adds a key to
+an existing keyring. The result is owned by whoever ran the command. Run under `sudo`, that
+is root, and the application then fails with `:key_unavailable`. After every `gen.key` run,
+hand the file (and a directory it created) to the service user:
+
+```
+sudo chown myapp:myapp /etc/myapp /etc/myapp/secrets.keyring
+sudo chmod 0700 /etc/myapp
+sudo chmod 0600 /etc/myapp/secrets.keyring
+```
+
+The provider checks the file's type and mode, not its owner.
+
+### In a release
+
+The mix tasks need Mix, which a release does not include. Two options for `gen.key`:
+
+- Run `mix ex_secrets.gen.key` from a checkout on the server (any checkout of the host app or
+  of `ex_secrets` itself, with Elixir installed; the task needs no database), pointing at the
+  server path, then fix ownership as above.
+- Or write the keyring from the release with `ExSecrets.KeyringFile`. This has no lock and no
+  duplicate-id check of its own, so run it once and check the id is new:
+
+  ```
+  # a new keyring
+  bin/myapp eval '
+  id = "k2026a"
+  :ok = ExSecrets.KeyringFile.write("/etc/myapp/secrets.keyring",
+    %{current: id, keys: %{id => ExSecrets.Cipher.random_key()}})
+  IO.puts(id)'
+
+  # add a key to an existing keyring and make it current
+  bin/myapp eval '
+  path = "/etc/myapp/secrets.keyring"
+  id = "2027a"
+  {:ok, ring} = ExSecrets.KeyringFile.read(path)
+  false = Map.has_key?(ring.keys, id)
+  :ok = ExSecrets.KeyringFile.write(path,
+    %{current: id, keys: Map.put(ring.keys, id, ExSecrets.Cipher.random_key())})
+  IO.puts(id)'
+  ```
+
+  `KeyringFile.write/2` writes mode 0600 via a temp file and rename. Unlike the task, it
+  creates a missing directory with the default mode, so create the directory 0700 first. Fix
+  ownership afterwards as above.
 
 ## Create the tables
 
@@ -108,8 +167,16 @@ Owners are `{owner_type, owner_id}`. The owner id is stored as text.
 # update: new DEK and new IVs, in one locking transaction
 {:ok, ^id} = ExSecrets.update(id, "correct horse")
 
-# describe: metadata only, never the value or any crypto field
-{:ok, %{owner_type: "site", name: "smtp", use_count: 1}} = ExSecrets.describe(id)
+# describe: metadata only, never the value or any crypto field.
+# key_available says whether the row's key is in the keyring (nothing is decrypted).
+{:ok, %{owner_type: "site", name: "smtp", use_count: 1, key_available: true}} =
+  ExSecrets.describe(id)
+
+# lookup: the id of a secret by owner and name (policed like describe)
+{:ok, ^id} = ExSecrets.lookup({"site", 3}, "smtp")
+
+# key_status: for a health check. :ok when the current key can be read.
+:ok = ExSecrets.key_status()
 
 # orphans: secrets of an owner type whose owner id is not in the list you pass.
 # Maintenance only. It applies no policy and deletes nothing.
@@ -122,7 +189,23 @@ Owners are `{owner_type, owner_id}`. The owner id is stored as text.
 Secrets are not deleted when their owner is. List orphans, check them, then delete.
 
 `fetch` touches `last_used_at` and `use_count` on a best-effort basis. A failing touch never
-fails the fetch.
+fails the fetch. A fetch that fails with `:decryption_failed` or `:key_unavailable` logs a
+warning with the secret id and the reason.
+
+`key_status/1` and `describe/2`'s `key_available` decrypt nothing and write no audit row.
+`ExSecrets` logs a warning on every call while no `:key_provider` is configured.
+
+Map values are stored as JSON, so they come back with string keys, and values that are not
+JSON types come back converted: atoms and dates become strings. A map that cannot be
+encoded (a tuple key or value, for example) is `{:error, :invalid}`.
+
+```elixir
+{:ok, id} = ExSecrets.put({"site", 3}, "imap", "login", %{user: "a", since: ~D[2026-01-01]})
+{:ok, v} = ExSecrets.fetch(id)
+%{"user" => "a", "since" => "2026-01-01"} = ExSecrets.Value.reveal(v)
+```
+
+Every function returns `{:error, :invalid}` when `opts` is not a list.
 
 ## Rotate a key
 
@@ -157,6 +240,23 @@ From code, the same operation is `ExSecrets.rewrap("k1a2b3c4d", "2027a")`. It re
 `{:ok, count}` or `{:error, {:partial, done_count, reason}}`. It is the only call whose error
 is not a bare atom.
 
+In a release there is no `mix ex_secrets.rewrap`. On a running node:
+
+```
+bin/myapp rpc 'IO.inspect(ExSecrets.rewrap("k1a2b3c4d", "2027a", []))'
+```
+
+Without a running node, start only the repo (as the Ecto release-migration pattern does):
+
+```
+bin/myapp eval '
+Application.load(:myapp)
+Application.load(:ex_secrets)
+Ecto.Migrator.with_repo(MyApp.Repo, fn _repo ->
+  IO.inspect(ExSecrets.rewrap("k1a2b3c4d", "2027a", []))
+end)'
+```
+
 ## Audit
 
 Every action writes a row to `ex_secrets_audit`: secret id, owner, action, actor and reason.
@@ -171,7 +271,8 @@ Actions:
 - `rewrap`
 - `rewrap_failed` (reason is the error atom)
 
-An unauthorized `fetch` writes `fetch_failed` with reason `unauthorized`.
+An unauthorized `fetch` writes `fetch_failed` with reason `unauthorized`. `lookup` is policed
+as `describe`; a denied lookup writes `denied` with reason `lookup`.
 
 Each action also runs inside `:telemetry.span([:ex_secrets, action], ...)`. The metadata is
 limited to `secret_id`, `owner_type`, `action` and `result`.
@@ -185,7 +286,12 @@ field :token, ExSecrets.Ecto.Encrypted, aad: "myapp:accounts:token"
 field :settings, ExSecrets.Ecto.Encrypted, format: :json, aad: "myapp:accounts:settings"
 ```
 
-Loaded values are `ExSecrets.Value` structs. See the `ExSecrets.Ecto.Encrypted` docs.
+Loaded values are `ExSecrets.Value` structs. A raw binary (or a plain map for `format: :json`)
+is encrypted too, so `%Account{token: "x"}`, `Ecto.Changeset.change/2` and `insert_all` store
+ciphertext. A value of the wrong shape, or a write while the current key is unavailable,
+raises `ArgumentError` with the fixed message
+`"ExSecrets.Ecto.Encrypted: cannot dump value (redacted)"`, never the value. See the
+`ExSecrets.Ecto.Encrypted` docs.
 
 ## Security notes / known limits
 
@@ -207,6 +313,8 @@ Read these before storing a real credential.
 - `ExSecrets.Format.CloakV1` with the `AES.CTR.V1` tag has no integrity check. A tampered blob
   decrypts to garbage instead of failing. Use it only to migrate legacy data.
 - `ExSecrets.Format.MobusV1` returns a JSON payload that is not an object (a list) as JSON text.
+- `ExSecrets.Value` redacts `inspect/1` only through its `Inspect` implementation.
+  `inspect(value, structs: false)` and `Map.from_struct(value)` bypass it and show the value.
 - Never put the keyring file beside DB backups. Whoever holds both holds every secret.
 - Never share a key between staging and production.
 - Keep an offline copy of every key. Lose a key and every secret under it is gone.

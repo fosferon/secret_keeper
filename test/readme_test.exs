@@ -1,5 +1,5 @@
 defmodule ExSecrets.ReadmeTest do
-  # Runs the README's Use and Rotate snippets verbatim against a File-provider keyring made
+  # Runs the README's Use, JSON, release-keyring and Rotate snippets against a File-provider keyring made
   # by the documented mix task. The Install, Configure, Migration, SQL and Ecto-type snippets
   # are covered by migration_test, key_provider/file_test and ecto/encrypted_test.
   use ExSecrets.DataCase, async: false
@@ -46,13 +46,50 @@ defmodule ExSecrets.ReadmeTest do
 
     {:ok, ^id} = ExSecrets.update(id, "correct horse")
 
-    {:ok, %{owner_type: "site", name: "smtp", use_count: 1}} = ExSecrets.describe(id)
+    {:ok, %{owner_type: "site", name: "smtp", use_count: 1, key_available: true}} =
+      ExSecrets.describe(id)
+
+    {:ok, ^id} = ExSecrets.lookup({"site", 3}, "smtp")
+
+    :ok = ExSecrets.key_status()
 
     {:ok, orphans} = ExSecrets.orphans("site", [1, 2])
     assert length(orphans) == 2
 
     :ok = ExSecrets.delete(id)
     assert {:error, :not_found} = ExSecrets.fetch(id)
+  end
+
+  test "JSON round trip snippet" do
+    {:ok, id} = ExSecrets.put({"site", 3}, "imap", "login", %{user: "a", since: ~D[2026-01-01]})
+    {:ok, v} = ExSecrets.fetch(id)
+    %{"user" => "a", "since" => "2026-01-01"} = ExSecrets.Value.reveal(v)
+  end
+
+  test "release KeyringFile snippets", %{tmp_dir: dir} do
+    path = Path.join(dir, "release.keyring")
+
+    id = "k2026a"
+
+    :ok =
+      ExSecrets.KeyringFile.write(path, %{
+        current: id,
+        keys: %{id => ExSecrets.Cipher.random_key()}
+      })
+
+    id = "2027a"
+    {:ok, ring} = ExSecrets.KeyringFile.read(path)
+    false = Map.has_key?(ring.keys, id)
+
+    :ok =
+      ExSecrets.KeyringFile.write(path, %{
+        current: id,
+        keys: Map.put(ring.keys, id, ExSecrets.Cipher.random_key())
+      })
+
+    assert {:ok, %{current: "2027a", keys: keys}} = ExSecrets.KeyringFile.read(path)
+    assert Map.keys(keys) |> Enum.sort() == ["2027a", "k2026a"]
+    assert Bitwise.band(File.lstat!(path).mode, 0o777) == 0o600
   end
 
   test "Rotate snippet", %{path: path} do
