@@ -53,7 +53,12 @@ defmodule ExSecrets.Ecto.Encrypted do
 
   @impl true
   def cast(nil, _params), do: {:ok, nil}
-  def cast(%Value{} = v, _params), do: {:ok, v}
+  def cast(%Value{value: v} = value, %{format: :binary}) when is_binary(v), do: {:ok, value}
+
+  def cast(%Value{value: v} = value, %{format: :json}) when is_map(v) and not is_struct(v),
+    do: {:ok, value}
+
+  def cast(%Value{}, _params), do: :error
   def cast(v, %{format: :binary}) when is_binary(v), do: {:ok, Value.wrap(v)}
   def cast(v, %{format: :json}) when is_map(v) and not is_struct(v), do: {:ok, Value.wrap(v)}
   def cast(_, _), do: :error
@@ -100,7 +105,16 @@ defmodule ExSecrets.Ecto.Encrypted do
   def equal?(_, _, _), do: false
 
   defp encode(:binary, v) when is_binary(v), do: {:ok, v}
-  defp encode(:json, v) when is_map(v), do: Jason.encode(v)
+
+  defp encode(:json, v) when is_map(v) do
+    case Jason.encode(v) do
+      {:ok, json} -> {:ok, json}
+      _ -> :error
+    end
+  rescue
+    _ -> :error
+  end
+
   defp encode(_, _), do: :error
 
   defp decode(:binary, plain), do: {:ok, plain}

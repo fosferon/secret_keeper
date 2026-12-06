@@ -66,6 +66,16 @@ defmodule ExSecrets.Ecto.EncryptedTest do
     assert :error = Encrypted.cast(123, params())
   end
 
+  test "cast of a Value respects the field format" do
+    assert :error = Encrypted.cast(Value.wrap(%{"a" => 1}), params())
+    assert :error = Encrypted.cast(Value.wrap("x"), params(format: :json))
+    assert {:ok, _} = Encrypted.cast(Value.wrap(%{"a" => 1}), params(format: :json))
+  end
+
+  test "dump of an unencodable json map is :error, not a raise" do
+    assert :error = Encrypted.dump(Value.wrap(%{"a" => {1, 2}}), nil, params(format: :json))
+  end
+
   test "tampered blob, truncation and bad prefix load as :error" do
     {:ok, blob} = Encrypted.dump(Value.wrap("x"), nil, params())
     size = byte_size(blob)
