@@ -14,9 +14,10 @@ defmodule ExSecrets do
 
   Every function returns `{:error, atom}` on failure, always one of `:not_found`,
   `:decryption_failed`, `:key_unavailable`, `:unauthorized`, `:invalid`, `:conflict`
-  (anything else is reported as `:invalid`); none raises on bad input.
+  (anything else is reported as `:invalid`); none raises on bad input. The one exception is
+  `rewrap/3`, which can return `{:error, {:partial, done_count, reason}}` after a mid-run failure.
   Each action (`put`, `update`, `fetch`, `describe`, `delete`, `orphans`) is wrapped in
-  `:telemetry.span([:ex_secrets, action], ...)` with metadata limited to `secret_id`,
+  `:telemetry.span([:ex_secrets, action], ...)` (`rewrap` included; a partial failure reports the inner reason as `result`) with metadata limited to `secret_id`,
   `owner_type`, `action` and `result`.
 
   ## Audit actions
@@ -33,7 +34,7 @@ defmodule ExSecrets do
   failing touch never fails the fetch.
   """
 
-  alias ExSecrets.{Envelope, Secret, Value}
+  alias ExSecrets.{Envelope, KeyProvider, Secret, Value}
 
   @type owner :: {String.t(), term}
   @type reason ::
@@ -235,6 +236,120 @@ defmodule ExSecrets do
     end)
   end
 
+  @key_id_re ~r/\A[a-z0-9][a-z0-9_-]{0,31}\z/
+
+  @doc """
+  Moves every secret wrapped under `from_key_id` to `to_key_id` by re-wrapping its DEK.
+  `ciphertext`, `iv` and `tag` are left byte-identical. Returns `{:ok, count}`.
+
+  Each row is rewrapped in its own transaction that first loads it `FOR UPDATE` (as `update`
+  does), so a concurrent `update` cannot leave a wrap for an old DEK beside a new ciphertext.
+  The target key must be in the keyring before anything is touched (`:key_unavailable`
+  otherwise). Policy (action `:rewrap`, actor from `opts`, default `:system`) is checked
+  once, before any write; a denial audits `denied` with reason `rewrap`. One `rewrap` audit
+  row per rewrapped secret. `from_key_id == to_key_id` is `{:ok, 0}`; ids that do not match
+  the keyring id format are `{:error, :invalid}`.
+
+  This is the one function whose error is not a bare atom: a failure on a row stops the run
+  and returns `{:error, {:partial, done_count, reason}}`, with `reason` one of the usual
+  atoms and `done_count` rows already rewrapped (re-running resumes, as done rows no longer
+  match `from_key_id`).
+  """
+  @spec rewrap(String.t(), String.t(), keyword) ::
+          {:ok, non_neg_integer}
+          | {:error, reason}
+          | {:error, {:partial, non_neg_integer, reason}}
+  def rewrap(from_key_id, to_key_id, opts \\ []) do
+    cfg = config(opts)
+    meta = %{secret_id: nil, owner_type: nil, action: :rewrap}
+
+    traced(:rewrap, meta, fn ->
+      with :ok <- require_repo(cfg),
+           :ok <- valid_key_id(from_key_id),
+           :ok <- valid_key_id(to_key_id) do
+        if from_key_id == to_key_id,
+          do: {{:ok, 0}, meta},
+          else: {do_rewrap(cfg, opts, from_key_id, to_key_id), meta}
+      else
+        {:error, reason} -> {{:error, reason}, meta}
+      end
+    end)
+  end
+
+  defp valid_key_id(id) when is_binary(id),
+    do: if(Regex.match?(@key_id_re, id), do: :ok, else: {:error, :invalid})
+
+  defp valid_key_id(_), do: {:error, :invalid}
+
+  defp do_rewrap(cfg, opts, from, to) do
+    with :ok <- authorize_rewrap(cfg, opts, from, to),
+         {:ok, _} <- KeyProvider.fetch(to, cfg.key_provider),
+         {:ok, rows} <- cfg.store.list_by_key_id(from, cfg.store_opts) do
+      rewrap_rows(cfg, opts, rows, to, 0)
+    end
+  end
+
+  defp authorize_rewrap(cfg, opts, from, to) do
+    actor = Keyword.get(opts, :actor, :system)
+
+    case cfg.policy.authorize(actor, :rewrap, %{from_key_id: from, to_key_id: to}) do
+      :ok ->
+        :ok
+
+      _ ->
+        cfg.audit_sink.record(
+          %{secret_id: nil, action: :denied, actor: actor, reason: "rewrap"},
+          cfg.store_opts
+        )
+
+        {:error, :unauthorized}
+    end
+  end
+
+  defp rewrap_rows(_cfg, _opts, [], _to, done), do: {:ok, done}
+
+  defp rewrap_rows(cfg, opts, [%{id: id} | rest], to, done) do
+    result =
+      try do
+        cfg.store.transaction(fn -> rewrap_row(cfg, opts, id, to) end, cfg.store_opts)
+      rescue
+        _ -> {:error, :invalid}
+      end
+
+    case result do
+      {:ok, :rewrapped} -> rewrap_rows(cfg, opts, rest, to, done + 1)
+      {:ok, :skipped} -> rewrap_rows(cfg, opts, rest, to, done)
+      {:ok, {:error, reason}} -> {:error, {:partial, done, normalize(reason)}}
+      {:error, reason} -> {:error, {:partial, done, normalize(reason)}}
+    end
+  end
+
+  # Reloads under lock; the listing snapshot may be stale. Rows deleted or already moved
+  # since the listing are skipped.
+  defp rewrap_row(cfg, opts, id, to) do
+    case cfg.store.get_for_update(id, cfg.store_opts) do
+      {:ok, %Secret{key_id: key_id} = secret} when key_id != to ->
+        with {:ok, sealed} <- Envelope.rewrap(secret, to, cfg.key_provider),
+             {:ok, row} <-
+               cfg.store.update(
+                 Ecto.Changeset.change(secret, crypto(sealed, secret.id)),
+                 cfg.store_opts
+               ) do
+          audit(cfg, opts, :rewrap, row, nil)
+          :rewrapped
+        end
+
+      {:ok, _} ->
+        :skipped
+
+      {:error, :not_found} ->
+        :skipped
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
   # -- internals --------------------------------------------------------------------------
 
   defp config(opts) do
@@ -416,11 +531,18 @@ defmodule ExSecrets do
 
       result =
         case result do
+          {:error, {:partial, _, _}} = partial -> partial
           {:error, r} -> {:error, normalize(r)}
           other -> other
         end
 
-      tag = with {:error, r} <- result, do: r, else: (_ -> :ok)
+      tag =
+        case result do
+          {:error, {:partial, _, r}} -> r
+          {:error, r} -> r
+          _ -> :ok
+        end
+
       {result, Map.put(meta, :result, tag)}
     end)
   end
