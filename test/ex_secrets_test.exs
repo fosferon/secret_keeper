@@ -232,6 +232,11 @@ defmodule ExSecretsTest do
           ExSecrets.fetch(id, repo: TestRepo, key_provider: {TestKeys, current: "z", keys: %{}})
 
         :ok = ExSecrets.delete(id, opts)
+
+        # raising-input paths: unencodable map payloads must never raise or leak
+        {:error, :invalid} = ExSecrets.put({"site", 1}, "bad", "password", %{{plain} => 1}, opts)
+        {:ok, id2} = ExSecrets.put({"site", 1}, "ok2", "password", "x", opts)
+        {:error, :invalid} = ExSecrets.update(id2, %{"k" => {plain}}, opts)
       end)
 
     captured = drain(ref, [])
@@ -243,6 +248,36 @@ defmodule ExSecretsTest do
       refute inspect(captured, limit: :infinity) =~ n
       refute rows =~ n
     end
+  end
+
+  test "unencodable map values return :invalid without an :exception event", %{opts: opts} do
+    ref = make_ref()
+    parent = self()
+
+    :telemetry.attach_many(
+      "c1-#{inspect(ref)}",
+      [[:ex_secrets, :put, :exception], [:ex_secrets, :update, :exception]],
+      fn n, _, m, _ -> send(parent, {ref, n, m}) end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach("c1-#{inspect(ref)}") end)
+
+    log =
+      capture_log(fn ->
+        assert {:error, :invalid} =
+                 ExSecrets.put({"site", 1}, "smtp", "password", %{{"hunter2"} => 1}, opts)
+
+        {:ok, id} = ExSecrets.put({"site", 1}, "api", "token", "x", opts)
+        assert {:error, :invalid} = ExSecrets.update(id, %{{"hunter2"} => 1}, opts)
+        assert {:error, :invalid} = ExSecrets.update(id, %{"k" => {"hunter2"}}, opts)
+        assert {:ok, v} = ExSecrets.fetch(id, opts)
+        assert Value.reveal(v) == "x"
+      end)
+
+    refute_receive {^ref, _, _}
+    refute log =~ "hunter2"
+    refute inspect(TestRepo.all(AuditEvent), limit: :infinity) =~ "hunter2"
   end
 
   defp drain(ref, acc) do

@@ -96,11 +96,17 @@ defmodule ExSecrets.Envelope do
 
   defp encode(bin) when is_binary(bin), do: {:ok, bin, "binary"}
 
+  # Jason raises (Protocol.UndefinedError, carrying the offending term) on tuple keys or
+  # values; that must never escape, so any raise is :invalid.
   defp encode(map) when is_map(map) and not is_struct(map) do
     case Jason.encode(map) do
       {:ok, json} -> {:ok, json, "json"}
       _ -> {:error, :invalid}
     end
+  rescue
+    _ -> {:error, :invalid}
+  catch
+    _, _ -> {:error, :invalid}
   end
 
   defp encode(_), do: {:error, :invalid}

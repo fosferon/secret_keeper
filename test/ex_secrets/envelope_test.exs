@@ -36,6 +36,12 @@ defmodule ExSecrets.EnvelopeTest do
     assert {:error, :invalid} = Envelope.seal(base(), %Value{value: 5}, TestKeys.config())
   end
 
+  test "unencodable maps are :invalid, never a raise" do
+    cfg = TestKeys.config()
+    assert {:error, :invalid} = Envelope.seal(base(), Value.wrap(%{{"hunter2"} => 1}), cfg)
+    assert {:error, :invalid} = Envelope.seal(base(), Value.wrap(%{"k" => {"hunter2"}}), cfg)
+  end
+
   test "editing identity fields breaks decryption" do
     cfg = TestKeys.config()
     sealed = seal!(base(), "v", cfg)
