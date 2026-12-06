@@ -4,7 +4,7 @@ defmodule Mix.Tasks.ExSecrets.Gen.Key do
   Usage: `mix ex_secrets.gen.key PATH [--id ID] [--make-current]`
 
   Creates the keyring file (mode 0600, regular file, via temp file and rename) if absent,
-  otherwise appends a new key. Prints the key id only, never key material. Refuses an id
+  otherwise appends a new key. A missing parent directory is created with mode 0700. Prints the key id only, never key material. Refuses an id
   already present. A new file's first key is current; later keys become current only with
   `--make-current`.
   """
@@ -29,7 +29,7 @@ defmodule Mix.Tasks.ExSecrets.Gen.Key do
       do: Mix.raise("invalid key id (use [a-z0-9][a-z0-9_-]{0,31})")
 
     lock = path <> ".lock"
-    File.mkdir_p!(Path.dirname(path))
+    ensure_dir!(Path.dirname(path))
 
     case File.open(lock, [:write, :exclusive]) do
       {:ok, io} ->
@@ -42,8 +42,31 @@ defmodule Mix.Tasks.ExSecrets.Gen.Key do
         end
 
       {:error, _} ->
-        Mix.raise("another ex_secrets.gen.key run holds #{lock}")
+        Mix.raise(
+          "another ex_secrets.gen.key run holds #{lock}. " <>
+            "If no ex_secrets.gen.key run is active (a crashed run leaves the lock behind), " <>
+            "remove it with: rm #{lock}"
+        )
     end
+  end
+
+  # Directories this task creates are owner-only (0700); existing ones are left as they are.
+  defp ensure_dir!(dir) do
+    missing =
+      dir
+      |> Path.expand()
+      |> Stream.iterate(&Path.dirname/1)
+      |> Enum.take_while(&(not File.exists?(&1)))
+
+    for d <- Enum.reverse(missing) do
+      case File.mkdir(d) do
+        :ok -> File.chmod!(d, 0o700)
+        {:error, :eexist} -> :ok
+        {:error, posix} -> Mix.raise("cannot create directory #{d}: #{inspect(posix)}")
+      end
+    end
+
+    :ok
   end
 
   defp add_key(path, id, opts) do

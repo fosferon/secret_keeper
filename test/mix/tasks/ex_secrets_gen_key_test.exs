@@ -59,6 +59,8 @@ defmodule Mix.Tasks.ExSecrets.GenKeyTest do
     File.write!(path <> ".lock", "")
     err = assert_raise Mix.Error, fn -> run([path, "--id", "b2"]) end
     assert err.message =~ "another ex_secrets.gen.key run holds #{path}.lock"
+    assert err.message =~ "rm #{path}.lock"
+    assert err.message =~ "no ex_secrets.gen.key run is active"
     assert File.read!(path) == before
     assert File.exists?(path <> ".lock")
   end
@@ -77,6 +79,22 @@ defmodule Mix.Tasks.ExSecrets.GenKeyTest do
     assert_raise Mix.Error, fn -> run([path, "--id", "b2"]) end
     assert File.read!(path) == before
     assert Bitwise.band(File.lstat!(path).mode, 0o777) == 0o644
+  end
+
+  test "creates missing keyring directories with mode 0700", %{path: path} do
+    base = Path.join(Path.dirname(path), "etc")
+    nested = Path.join([base, "myapp", "keyring"])
+    run([nested, "--id", "a1"])
+    assert {:ok, %{current: "a1"}} = KeyringFile.read(nested)
+    assert Bitwise.band(File.lstat!(Path.dirname(nested)).mode, 0o777) == 0o700
+    assert Bitwise.band(File.lstat!(base).mode, 0o777) == 0o700
+  end
+
+  test "leaves an existing directory's mode alone", %{path: path} do
+    dir = Path.dirname(path)
+    File.chmod!(dir, 0o755)
+    run([path, "--id", "a1"])
+    assert Bitwise.band(File.lstat!(dir).mode, 0o777) == 0o755
   end
 
   test "reusing an id fails", %{path: path} do
