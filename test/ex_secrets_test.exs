@@ -67,14 +67,12 @@ defmodule ExSecretsTest do
   end
 
   test "key removed from keyring -> :key_unavailable, audited, no raise", %{opts: opts} do
-    {:ok, id} = ExSecrets.put({"site", 1}, "smtp", "password", "x", opts)
+    {:ok, _} = ExSecrets.put({"site", 1}, "smtp", "password", "x", opts)
     only_b = {TestKeys, current: "b", keys: %{"b" => ExSecrets.Cipher.random_key()}}
     sealed_a = {TestKeys, current: "a", keys: %{"a" => ExSecrets.Cipher.random_key()}}
 
     {:ok, id_a} =
       ExSecrets.put({"site", 2}, "smtp", "password", "x", repo: TestRepo, key_provider: sealed_a)
-
-    _ = id
 
     assert {:error, :key_unavailable} =
              ExSecrets.fetch(id_a, repo: TestRepo, key_provider: only_b)

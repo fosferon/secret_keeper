@@ -118,4 +118,13 @@ defmodule ExSecrets.Store.EctoTest do
   test ":repo is required" do
     assert_raise KeyError, fn -> Store.Ecto.get(Ecto.UUID.generate(), []) end
   end
+
+  test "list_by_owner_type loads no crypto fields" do
+    {:ok, _} = Store.Ecto.insert(cs(sealed()), @opts)
+    assert {:ok, [row]} = Store.Ecto.list_by_owner_type("site", @opts)
+    assert row.name == "smtp"
+
+    for f <- [:ciphertext, :iv, :tag, :wrapped_dek, :dek_iv, :dek_tag],
+        do: assert(Map.fetch!(row, f) == nil)
+  end
 end

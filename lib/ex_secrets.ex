@@ -219,7 +219,8 @@ defmodule ExSecrets do
 
     traced(:orphans, meta, fn ->
       with :ok <- require_repo(cfg),
-           true <- (valid_type?(owner_type) and is_list(existing_owner_ids)) || {:error, :invalid},
+           true <-
+             (valid_type?(owner_type) and proper_list?(existing_owner_ids)) || {:error, :invalid},
            {:ok, ids} <- to_texts(existing_owner_ids),
            {:ok, rows} <- cfg.store.list_by_owner_type(owner_type, cfg.store_opts) do
         known = MapSet.new(ids)
@@ -280,10 +281,17 @@ defmodule ExSecrets do
         :ok
 
       _ ->
-        audit(cfg, opts, :denied, secret, action)
+        audit_denied(cfg, opts, action, secret)
         {:error, :unauthorized}
     end
   end
+
+  # A denied put never stored its generated id, so the row carries no secret_id; the
+  # attempted name (already validated by the changeset) goes in the reason.
+  defp audit_denied(cfg, opts, :put, secret),
+    do: audit(cfg, opts, :denied, %{secret | id: nil}, "put:" <> secret.name)
+
+  defp audit_denied(cfg, opts, action, secret), do: audit(cfg, opts, :denied, secret, action)
 
   defp authorize_fetch(cfg, opts, secret) do
     case cfg.policy.authorize(Keyword.get(opts, :actor, :system), :fetch, meta_for(secret)) do
@@ -317,6 +325,10 @@ defmodule ExSecrets do
   catch
     _, _ -> :ok
   end
+
+  defp proper_list?([]), do: true
+  defp proper_list?([_ | t]), do: proper_list?(t)
+  defp proper_list?(_), do: false
 
   defp valid_type?(t), do: is_binary(t) and t != ""
   defp safe_type(t) when is_binary(t), do: t

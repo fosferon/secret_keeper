@@ -124,11 +124,23 @@ defmodule ExSecretsHardeningTest do
 
     assert rows == [
              {"denied", "describe"},
-             {"denied", "put"},
+             {"denied", "put:b"},
              {"denied", "update"},
              {"denied", "delete"},
              {"fetch_failed", "unauthorized"}
            ]
+  end
+
+  test "orphans on an improper list returns :invalid", %{opts: o} do
+    assert {:error, :invalid} = ExSecrets.orphans("site", [1 | 2], o)
+  end
+
+  test "denied put audits with nil secret_id and the attempted name", %{opts: o} do
+    assert {:error, :unauthorized} = ExSecrets.put({"site", 1}, "b", "t", "x", [actor: :bob] ++ o)
+    row = List.last(audits())
+    assert row.action == "denied"
+    assert row.secret_id == nil
+    assert row.reason == "put:b"
   end
 
   test "describe and orphans emit telemetry", %{opts: o} do

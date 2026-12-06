@@ -5,6 +5,21 @@ defmodule ExSecrets.Store.Ecto do
   import Ecto.Query
   alias ExSecrets.Secret
 
+  # Non-crypto columns only: owner listings never load ciphertext or wrapped keys.
+  @listing_fields [
+    :id,
+    :owner_type,
+    :owner_id,
+    :name,
+    :secret_type,
+    :key_id,
+    :metadata,
+    :use_count,
+    :last_used_at,
+    :inserted_at,
+    :updated_at
+  ]
+
   @impl true
   def get(id, opts) do
     repo = repo!(opts)
@@ -40,6 +55,7 @@ defmodule ExSecrets.Store.Ecto do
      Secret
      |> where([s], s.owner_type == ^owner_type)
      |> order_by([s], s.inserted_at)
+     |> select([s], struct(s, ^@listing_fields))
      |> repo.all(rp(opts))}
   end
 
