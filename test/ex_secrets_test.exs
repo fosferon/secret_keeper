@@ -331,6 +331,24 @@ defmodule ExSecretsTest do
     assert length(audits()) == before
   end
 
+  test "fetch logs a warning with secret id and reason on crypto failures", %{opts: opts} do
+    {:ok, id} = ExSecrets.put({"site", 1}, "smtp", "password", "hunter2", opts)
+    gone = Keyword.put(opts, :key_provider, {TestKeys, current: "z", keys: %{}})
+
+    log = capture_log(fn -> assert {:error, :key_unavailable} = ExSecrets.fetch(id, gone) end)
+    assert log =~ "ex_secrets fetch failed (secret_id=#{id} reason=key_unavailable)"
+
+    TestRepo.query!("UPDATE ex_secrets SET tag = $1", [:binary.copy(<<0>>, 16)])
+    log = capture_log(fn -> assert {:error, :decryption_failed} = ExSecrets.fetch(id, opts) end)
+    assert log =~ "ex_secrets fetch failed (secret_id=#{id} reason=decryption_failed)"
+    refute log =~ "hunter2"
+
+    log =
+      capture_log(fn -> {:error, :unauthorized} = ExSecrets.fetch(id, [actor: :bob] ++ opts) end)
+
+    refute log =~ "fetch failed"
+  end
+
   defp drain(ref, acc) do
     receive do
       {^ref, n, m, meta} -> drain(ref, [{n, m, meta} | acc])

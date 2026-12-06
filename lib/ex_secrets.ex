@@ -32,7 +32,8 @@ defmodule ExSecrets do
   Owner ids are stored via `to_string/1` (atoms and booleans are accepted as text).
   `:not_found` is answered before the policy check (ids are random UUIDs; accepted).
   `orphans/3` is maintenance and applies no policy. `fetch` touches the row best-effort: a
-  failing touch never fails the fetch.
+  failing touch never fails the fetch. A `fetch` failing with `:decryption_failed` or
+  `:key_unavailable` logs a warning with the secret id and reason only.
   """
 
   alias ExSecrets.{Envelope, KeyProvider, KeyringFile, Secret, Value}
@@ -167,6 +168,13 @@ defmodule ExSecrets do
         else
           {:error, reason} ->
             reason = normalize(reason)
+
+            if reason in [:decryption_failed, :key_unavailable],
+              do:
+                Logger.warning(
+                  "ex_secrets fetch failed (secret_id=#{secret.id} reason=#{reason})"
+                )
+
             audit(cfg, opts, :fetch_failed, secret, reason)
             {{:error, reason}, meta}
         end
