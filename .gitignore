@@ -3,3 +3,4 @@
 /doc/
 *.ez
 erl_crash.dump
+/tmp/
