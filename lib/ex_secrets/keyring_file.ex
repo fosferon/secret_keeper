@@ -126,7 +126,8 @@ defmodule ExSecrets.KeyringFile do
       result =
         try do
           with :ok <- File.chmod(tmp, 0o600),
-               :ok <- IO.binwrite(io, serialize(keyring)) do
+               :ok <- IO.binwrite(io, serialize(keyring)),
+               :ok <- :file.sync(io) do
             :ok
           end
         after
@@ -136,14 +137,40 @@ defmodule ExSecrets.KeyringFile do
       case result do
         :ok ->
           case File.rename(tmp, path) do
-            :ok -> :ok
-            err -> File.rm(tmp) && err
+            :ok ->
+              sync_dir(dir)
+
+            err ->
+              _ = File.rm(tmp)
+              err
           end
 
         err ->
-          File.rm(tmp)
+          _ = File.rm(tmp)
           err
       end
+    end
+  end
+
+  # fsync the parent directory so the rename survives a crash. Some platforms refuse to
+  # open or sync a directory; that is tolerated.
+  defp sync_dir(dir) do
+    case :file.open(String.to_charlist(dir), [:read, :raw]) do
+      {:ok, fd} ->
+        res = :file.sync(fd)
+        :file.close(fd)
+
+        case res do
+          :ok -> :ok
+          {:error, e} when e in [:einval, :eisdir, :enotsup] -> :ok
+          other -> other
+        end
+
+      {:error, e} when e in [:einval, :eisdir, :enotsup] ->
+        :ok
+
+      other ->
+        other
     end
   end
 end

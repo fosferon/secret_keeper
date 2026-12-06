@@ -28,6 +28,25 @@ defmodule Mix.Tasks.ExSecrets.Gen.Key do
     unless KeyringFile.valid_id?(id),
       do: Mix.raise("invalid key id (use [a-z0-9][a-z0-9_-]{0,31})")
 
+    lock = path <> ".lock"
+    File.mkdir_p!(Path.dirname(path))
+
+    case File.open(lock, [:write, :exclusive]) do
+      {:ok, io} ->
+        File.close(io)
+
+        try do
+          add_key(path, id, opts)
+        after
+          File.rm(lock)
+        end
+
+      {:error, _} ->
+        Mix.raise("another ex_secrets.gen.key run holds #{lock}")
+    end
+  end
+
+  defp add_key(path, id, opts) do
     key = Cipher.random_key()
 
     ring =

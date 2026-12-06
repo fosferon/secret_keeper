@@ -29,9 +29,9 @@ defmodule ExSecrets.KeyProvider do
   end
 
   defp resolve({mod, opts}) when is_atom(mod) and is_list(opts), do: {mod, opts}
-  defp resolve(nil), do: resolve_env(Application.get_env(:ex_secrets, :key_provider))
+  defp resolve(nil), do: normalize_config(Application.get_env(:ex_secrets, :key_provider))
   defp resolve(_), do: nil
 
-  defp resolve_env({mod, opts}) when is_atom(mod) and is_list(opts), do: {mod, opts}
-  defp resolve_env(_), do: nil
+  defp normalize_config({mod, opts}) when is_atom(mod) and is_list(opts), do: {mod, opts}
+  defp normalize_config(_), do: nil
 end

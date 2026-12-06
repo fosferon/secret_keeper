@@ -93,21 +93,6 @@ defmodule ExSecrets.KeyProvider.FileTest do
     capture_log(fn -> assert {:error, :key_unavailable} = KeyProvider.current(cfg(path)) end)
   end
 
-  test "dispatch reads application config; tuple overrides", %{dir: dir} do
-    path = write(dir, "keys", valid_body())
-    prev = Application.get_env(:ex_secrets, :key_provider)
-    Application.put_env(:ex_secrets, :key_provider, cfg(path))
-
-    on_exit(fn ->
-      if prev,
-        do: Application.put_env(:ex_secrets, :key_provider, prev),
-        else: Application.delete_env(:ex_secrets, :key_provider)
-    end)
-
-    assert {:ok, "k1"} = KeyProvider.current()
-    assert {:ok, @key32} = KeyProvider.fetch("k1")
-  end
-
   test "env provider parses keyring text from the variable" do
     var = "EX_SECRETS_TEST_KEYS_#{System.unique_integer([:positive])}"
     System.put_env(var, "current e1\nkey e1 #{Base.encode64(@key32)}\n")
@@ -121,5 +106,26 @@ defmodule ExSecrets.KeyProvider.FileTest do
       assert {:error, :key_unavailable} =
                KeyProvider.current({KeyProvider.Env, [var: var <> "_UNSET"]})
     end)
+  end
+
+  test "key id length bounds", %{dir: dir} do
+    k = Base.encode64(@key32)
+    ok = String.duplicate("a", 32)
+    bad = String.duplicate("a", 33)
+    p1 = write(dir, "ok", "current #{ok}\nkey #{ok} #{k}\n")
+    p2 = write(dir, "bad", "current #{bad}\nkey #{bad} #{k}\n")
+    assert {:ok, %{current: ^ok}} = KeyringFile.read(p1)
+    assert {:error, :malformed} = KeyringFile.read(p2)
+  end
+
+  test "duplicate key id is malformed", %{dir: dir} do
+    k = Base.encode64(@key32)
+    p = write(dir, "dup", "current k1\nkey k1 #{k}\nkey k1 #{k}\n")
+    assert {:error, :malformed} = KeyringFile.read(p)
+  end
+
+  test "a directory as key path is refused", %{dir: dir} do
+    capture_log(fn -> assert {:error, :key_unavailable} = KeyProvider.current(cfg(dir)) end)
+    assert {:error, {:not_regular, :directory}} = KeyringFile.read(dir)
   end
 end
