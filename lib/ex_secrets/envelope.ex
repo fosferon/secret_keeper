@@ -1,0 +1,99 @@
+defmodule ExSecrets.Envelope do
+  @moduledoc """
+  v2 envelope: a per-secret DEK encrypts the payload, a master key (KEK) named by `key_id`
+  wraps the DEK. Both AADs are recomputed from the row on every operation and never stored.
+  """
+  alias ExSecrets.{Cipher, KeyProvider, Secret, Value}
+
+  @type config :: KeyProvider.config() | nil
+
+  @spec seal(Secret.t(), Value.t(), config) ::
+          {:ok, Secret.t()} | {:error, :key_unavailable | :invalid}
+  def seal(%Secret{id: id} = s, %Value{} = value, config) when is_binary(id) do
+    with {:ok, payload, format} <- encode(Value.reveal(value)),
+         {:ok, key_id} <- KeyProvider.current(config),
+         {:ok, kek} <- KeyProvider.fetch(key_id, config),
+         true <- valid_identity?(s) or {:error, :invalid} do
+      dek = Cipher.random_key()
+      {dek_iv, wrapped, dek_tag} = Cipher.encrypt(kek, dek, wrap_aad(id, key_id))
+      {iv, ct, tag} = Cipher.encrypt(dek, payload, payload_aad(s))
+
+      {:ok,
+       %{
+         s
+         | key_id: key_id,
+           wrapped_dek: wrapped,
+           dek_iv: dek_iv,
+           dek_tag: dek_tag,
+           ciphertext: ct,
+           iv: iv,
+           tag: tag,
+           payload_format: format,
+           format: "v2"
+       }}
+    end
+  end
+
+  def seal(_, _, _), do: {:error, :invalid}
+
+  @spec open(Secret.t(), config) ::
+          {:ok, Value.t()} | {:error, :decryption_failed | :key_unavailable}
+  def open(%Secret{} = s, config) do
+    with {:ok, dek} <- unwrap(s, config),
+         {:ok, plain} <- Cipher.decrypt(dek, s.iv, s.ciphertext, s.tag, payload_aad(s)),
+         {:ok, term} <- decode(plain, s.payload_format) do
+      {:ok, Value.wrap(term)}
+    end
+  end
+
+  @spec rewrap(Secret.t(), String.t(), config) ::
+          {:ok, Secret.t()} | {:error, :decryption_failed | :key_unavailable}
+  def rewrap(%Secret{id: id} = s, to_key_id, config) when is_binary(to_key_id) do
+    with {:ok, dek} <- unwrap(s, config),
+         {:ok, kek} <- KeyProvider.fetch(to_key_id, config) do
+      {dek_iv, wrapped, dek_tag} = Cipher.encrypt(kek, dek, wrap_aad(id, to_key_id))
+      {:ok, %{s | key_id: to_key_id, wrapped_dek: wrapped, dek_iv: dek_iv, dek_tag: dek_tag}}
+    end
+  end
+
+  defp unwrap(%Secret{id: id, key_id: key_id} = s, config) when is_binary(key_id) do
+    with {:ok, kek} <- KeyProvider.fetch(key_id, config) do
+      Cipher.decrypt(kek, s.dek_iv, s.wrapped_dek, s.dek_tag, wrap_aad(id, key_id))
+    end
+  end
+
+  defp unwrap(_, _), do: {:error, :key_unavailable}
+
+  defp payload_aad(%Secret{} = s) do
+    "exsecrets:v2:" <>
+      to_string(s.owner_type) <>
+      ":" <> to_string(s.owner_id) <> ":" <> to_string(s.id) <> ":" <> to_string(s.secret_type)
+  end
+
+  defp wrap_aad(id, key_id), do: "exsecrets:v2:wrap:" <> to_string(id) <> ":" <> key_id
+
+  defp valid_identity?(%Secret{owner_type: t, owner_id: o, secret_type: st}),
+    do: not is_nil(t) and not is_nil(o) and not is_nil(st)
+
+  defp encode(bin) when is_binary(bin), do: {:ok, bin, "binary"}
+
+  defp encode(map) when is_map(map) do
+    case Jason.encode(map) do
+      {:ok, json} -> {:ok, json, "json"}
+      _ -> {:error, :invalid}
+    end
+  end
+
+  defp encode(_), do: {:error, :invalid}
+
+  defp decode(plain, "binary"), do: {:ok, plain}
+
+  defp decode(plain, "json") do
+    case Jason.decode(plain) do
+      {:ok, map} when is_map(map) -> {:ok, map}
+      _ -> {:error, :decryption_failed}
+    end
+  end
+
+  defp decode(_, _), do: {:error, :decryption_failed}
+end

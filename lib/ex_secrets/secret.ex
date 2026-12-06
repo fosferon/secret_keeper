@@ -1,0 +1,56 @@
+defmodule ExSecrets.Secret do
+  @moduledoc "Ecto schema for the `ex_secrets` table. Binary fields are hidden from `inspect`."
+  use Ecto.Schema
+  import Ecto.Changeset
+
+  @primary_key {:id, :binary_id, autogenerate: true}
+  @timestamps_opts [type: :utc_datetime_usec]
+
+  @derive {Inspect, except: [:wrapped_dek, :dek_iv, :dek_tag, :ciphertext, :iv, :tag]}
+  schema "ex_secrets" do
+    field(:owner_type, :string)
+    field(:owner_id, :string)
+    field(:name, :string)
+    field(:secret_type, :string)
+    field(:format, :string, default: "v2")
+    field(:key_id, :string)
+    field(:wrapped_dek, :binary)
+    field(:dek_iv, :binary)
+    field(:dek_tag, :binary)
+    field(:ciphertext, :binary)
+    field(:iv, :binary)
+    field(:tag, :binary)
+    field(:payload_format, :string)
+    field(:metadata, :map, default: %{})
+    field(:last_used_at, :utc_datetime_usec)
+    field(:use_count, :integer, default: 0)
+    timestamps()
+  end
+
+  @type t :: %__MODULE__{}
+
+  @cast [:owner_type, :owner_id, :name, :secret_type, :metadata]
+
+  def changeset(%__MODULE__{} = secret, attrs) do
+    secret
+    |> cast(attrs, @cast)
+    |> validate_required([:owner_type, :owner_id, :name, :secret_type])
+    |> validate_format(:secret_type, ~r/\A[a-z0-9][a-z0-9_.:-]{0,127}\z/)
+    |> validate_format(:owner_type, ~r/\A[a-z][a-z0-9_]{0,63}\z/)
+    |> validate_length(:name, min: 1, max: 255)
+    |> validate_json_safe(:metadata)
+    |> unique_constraint(:name,
+      name: :ex_secrets_owner_type_owner_id_name_index,
+      message: "has already been taken"
+    )
+  end
+
+  defp validate_json_safe(changeset, field) do
+    validate_change(changeset, field, fn _, value ->
+      case Jason.encode(value) do
+        {:ok, _} -> []
+        {:error, _} -> [{field, "must be JSON-safe"}]
+      end
+    end)
+  end
+end
