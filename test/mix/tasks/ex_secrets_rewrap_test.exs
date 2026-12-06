@@ -44,12 +44,17 @@ defmodule Mix.Tasks.ExSecrets.RewrapTest do
     {:ok, id} = ExSecrets.put({"site", 1}, "smtp", "password", "topsecretvalue")
     run(["a", "b"])
     out = output()
-    assert out =~ "1"
-    assert out =~ "a" and out =~ "b"
+    assert out == "rewrapped 1 secret(s) from a to b"
     refute out =~ "topsecretvalue"
     assert TestRepo.get!(Secret, id).key_id == "b"
     assert {:ok, v} = ExSecrets.fetch(id)
     assert Value.reveal(v) == "topsecretvalue"
+  end
+
+  test "raises when :repo is not configured" do
+    Application.delete_env(:ex_secrets, :repo)
+    err = assert_raise Mix.Error, fn -> run(["a", "b"]) end
+    assert err.message =~ "config :ex_secrets, :repo is not set"
   end
 
   test "bad usage and failures raise Mix.Error without key material" do

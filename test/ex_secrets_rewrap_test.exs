@@ -144,6 +144,23 @@ defmodule ExSecretsRewrapTest do
     assert Value.reveal(v) == "updated"
   end
 
+  test "a row re-sealed under a third key during the run is left alone", ctx do
+    %{o: o} = ctx
+    c = Cipher.random_key()
+    {TestKeys, kopts} = o[:key_provider]
+    keys = Map.put(kopts[:keys], "c", c)
+    all = {TestKeys, current: "a", keys: keys}
+    on_c = {TestKeys, current: "c", keys: keys}
+    o = Keyword.put(o, :key_provider, all)
+    id = put(o, 1)
+    Process.put(:kp, on_c)
+
+    assert {:ok, 0} = ExSecrets.rewrap("a", "b", [store: StaleListStore] ++ o)
+    assert TestRepo.get!(Secret, id).key_id == "c"
+    assert {:ok, v} = ExSecrets.fetch(id, o)
+    assert Value.reveal(v) == "updated"
+  end
+
   test "stops at the first failing row with a partial count", %{o: o} do
     for n <- 1..3, do: put(o, n)
 
@@ -167,7 +184,15 @@ defmodule ExSecretsRewrapTest do
       :binary.copy(<<0>>, 32)
     ])
 
-    assert {:error, {:partial, 0, :decryption_failed}} = ExSecrets.rewrap("a", "b", o)
+    log =
+      capture_log(fn ->
+        assert {:error, {:partial, 0, :decryption_failed}} = ExSecrets.rewrap("a", "b", o)
+      end)
+
+    assert log =~ id
+    assert log =~ "decryption_failed"
+    row = List.last(audits())
+    assert {row.action, row.secret_id, row.reason} == {"rewrap_failed", id, "decryption_failed"}
   end
 
   test "rewrap emits telemetry", %{o: o} do

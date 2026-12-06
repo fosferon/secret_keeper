@@ -20,6 +20,9 @@ defmodule Mix.Tasks.ExSecrets.Rewrap do
 
     Mix.Task.run("app.start")
 
+    if is_nil(Application.get_env(:ex_secrets, :repo)),
+      do: Mix.raise("config :ex_secrets, :repo is not set")
+
     case ExSecrets.rewrap(from, to) do
       {:ok, count} ->
         Mix.shell().info("rewrapped #{count} secret(s) from #{from} to #{to}")

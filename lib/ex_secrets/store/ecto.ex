@@ -113,6 +113,7 @@ defmodule ExSecrets.Store.Ecto do
      Secret
      |> where([s], s.key_id == ^key_id)
      |> order_by([s], s.inserted_at)
+     |> select([s], struct(s, ^@listing_fields))
      |> repo.all(rp(opts))}
   end
 

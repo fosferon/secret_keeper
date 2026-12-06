@@ -97,6 +97,7 @@ defmodule ExSecrets.Store.EctoTest do
     {:ok, _} = Store.Ecto.insert(cs(sealed("b")), @opts)
     assert {:ok, [only]} = Store.Ecto.list_by_key_id("k2", @opts)
     assert only.name == "a"
+    assert only.ciphertext == nil and only.wrapped_dek == nil
     assert {:ok, []} = Store.Ecto.list_by_key_id("zzz", @opts)
   end
 

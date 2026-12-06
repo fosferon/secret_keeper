@@ -22,7 +22,7 @@ defmodule ExSecrets do
 
   ## Audit actions
 
-  `create`, `update`, `fetch`, `fetch_failed`, `delete`, `denied`, `rewrap`. An unauthorized
+  `create`, `update`, `fetch`, `fetch_failed`, `delete`, `denied`, `rewrap`, `rewrap_failed` (a row that failed mid-rewrap; reason is the error atom). An unauthorized
   `put`/`update`/`delete`/`describe` writes `denied` with the attempted action as reason; an
   unauthorized `fetch` writes `fetch_failed` with reason `unauthorized`.
 
@@ -34,7 +34,9 @@ defmodule ExSecrets do
   failing touch never fails the fetch.
   """
 
-  alias ExSecrets.{Envelope, KeyProvider, Secret, Value}
+  alias ExSecrets.{Envelope, KeyProvider, KeyringFile, Secret, Value}
+
+  require Logger
 
   @type owner :: {String.t(), term}
   @type reason ::
@@ -236,8 +238,6 @@ defmodule ExSecrets do
     end)
   end
 
-  @key_id_re ~r/\A[a-z0-9][a-z0-9_-]{0,31}\z/
-
   @doc """
   Moves every secret wrapped under `from_key_id` to `to_key_id` by re-wrapping its DEK.
   `ciphertext`, `iv` and `tag` are left byte-identical. Returns `{:ok, count}`.
@@ -276,16 +276,14 @@ defmodule ExSecrets do
     end)
   end
 
-  defp valid_key_id(id) when is_binary(id),
-    do: if(Regex.match?(@key_id_re, id), do: :ok, else: {:error, :invalid})
-
-  defp valid_key_id(_), do: {:error, :invalid}
+  defp valid_key_id(id),
+    do: if(KeyringFile.valid_id?(id), do: :ok, else: {:error, :invalid})
 
   defp do_rewrap(cfg, opts, from, to) do
     with :ok <- authorize_rewrap(cfg, opts, from, to),
          {:ok, _} <- KeyProvider.fetch(to, cfg.key_provider),
          {:ok, rows} <- cfg.store.list_by_key_id(from, cfg.store_opts) do
-      rewrap_rows(cfg, opts, rows, to, 0)
+      rewrap_rows(cfg, opts, rows, from, to, 0)
     end
   end
 
@@ -306,29 +304,44 @@ defmodule ExSecrets do
     end
   end
 
-  defp rewrap_rows(_cfg, _opts, [], _to, done), do: {:ok, done}
+  defp rewrap_rows(_cfg, _opts, [], _from, _to, done), do: {:ok, done}
 
-  defp rewrap_rows(cfg, opts, [%{id: id} | rest], to, done) do
+  defp rewrap_rows(cfg, opts, [%{id: id} = listed | rest], from, to, done) do
     result =
       try do
-        cfg.store.transaction(fn -> rewrap_row(cfg, opts, id, to) end, cfg.store_opts)
+        cfg.store.transaction(fn -> rewrap_row(cfg, opts, id, from, to) end, cfg.store_opts)
       rescue
         _ -> {:error, :invalid}
+      catch
+        _, _ -> {:error, :invalid}
       end
 
     case result do
-      {:ok, :rewrapped} -> rewrap_rows(cfg, opts, rest, to, done + 1)
-      {:ok, :skipped} -> rewrap_rows(cfg, opts, rest, to, done)
-      {:ok, {:error, reason}} -> {:error, {:partial, done, normalize(reason)}}
-      {:error, reason} -> {:error, {:partial, done, normalize(reason)}}
+      {:ok, :rewrapped} ->
+        rewrap_rows(cfg, opts, rest, from, to, done + 1)
+
+      {:ok, :skipped} ->
+        rewrap_rows(cfg, opts, rest, from, to, done)
+
+      {:ok, {:error, reason}} ->
+        rewrap_failed(cfg, opts, listed, done, normalize(reason))
+
+      {:error, reason} ->
+        rewrap_failed(cfg, opts, listed, done, normalize(reason))
     end
   end
 
+  defp rewrap_failed(cfg, opts, listed, done, reason) do
+    Logger.warning("ex_secrets rewrap failed (secret_id=#{listed.id} reason=#{reason})")
+    audit(cfg, opts, :rewrap_failed, listed, reason)
+    {:error, {:partial, done, reason}}
+  end
+
   # Reloads under lock; the listing snapshot may be stale. Rows deleted or already moved
-  # since the listing are skipped.
-  defp rewrap_row(cfg, opts, id, to) do
+  # since the listing, or now under any key other than `from`, are skipped.
+  defp rewrap_row(cfg, opts, id, from, to) do
     case cfg.store.get_for_update(id, cfg.store_opts) do
-      {:ok, %Secret{key_id: key_id} = secret} when key_id != to ->
+      {:ok, %Secret{key_id: ^from} = secret} ->
         with {:ok, sealed} <- Envelope.rewrap(secret, to, cfg.key_provider),
              {:ok, row} <-
                cfg.store.update(
