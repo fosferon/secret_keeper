@@ -12,10 +12,25 @@ defmodule ExSecrets do
         audit_sink: ExSecrets.AuditSink.Ecto,
         store: ExSecrets.Store.Ecto
 
-  Every function returns `{:error, atom}` on failure (`:not_found`, `:decryption_failed`,
-  `:key_unavailable`, `:unauthorized`, `:invalid`, `:conflict`); none raises on bad input.
-  Each action is wrapped in `:telemetry.span([:ex_secrets, action], ...)` with metadata
-  limited to `secret_id`, `owner_type`, `action` and `result`.
+  Every function returns `{:error, atom}` on failure, always one of `:not_found`,
+  `:decryption_failed`, `:key_unavailable`, `:unauthorized`, `:invalid`, `:conflict`
+  (anything else is reported as `:invalid`); none raises on bad input.
+  Each action (`put`, `update`, `fetch`, `describe`, `delete`, `orphans`) is wrapped in
+  `:telemetry.span([:ex_secrets, action], ...)` with metadata limited to `secret_id`,
+  `owner_type`, `action` and `result`.
+
+  ## Audit actions
+
+  `create`, `update`, `fetch`, `fetch_failed`, `delete`, `denied`, `rewrap`. An unauthorized
+  `put`/`update`/`delete`/`describe` writes `denied` with the attempted action as reason; an
+  unauthorized `fetch` writes `fetch_failed` with reason `unauthorized`.
+
+  ## Notes
+
+  Owner ids are stored via `to_string/1` (atoms and booleans are accepted as text).
+  `:not_found` is answered before the policy check (ids are random UUIDs; accepted).
+  `orphans/3` is maintenance and applies no policy. `fetch` touches the row best-effort: a
+  failing touch never fails the fetch.
   """
 
   alias ExSecrets.{Envelope, Secret, Value}
@@ -47,7 +62,7 @@ defmodule ExSecrets do
     traced(:put, meta, fn ->
       with :ok <- require_repo(cfg),
            :ok <- valid_value(value),
-           {type, owner_id} when is_binary(type) and is_binary(owner_id) <- {type, owner_id},
+           true <- (is_binary(type) and is_binary(owner_id)) || {:error, :invalid},
            attrs = %{
              owner_type: type,
              owner_id: owner_id,
@@ -55,24 +70,28 @@ defmodule ExSecrets do
              secret_type: secret_type,
              metadata: Keyword.get(opts, :metadata, %{})
            },
-           %Ecto.Changeset{valid?: true} = cs <- Secret.changeset(%Secret{}, attrs),
-           id = Ecto.UUID.generate(),
-           struct = %{Ecto.Changeset.apply_changes(cs) | id: id},
-           meta = %{meta | secret_id: id},
-           :ok <- authorize(cfg, opts, :put, meta_for(struct)),
-           {:ok, sealed} <- Envelope.seal(struct, Value.wrap(value), cfg.key_provider),
-           {:ok, row} <-
-             cfg.store.insert(Ecto.Changeset.change(cs, crypto(sealed, id)), cfg.store_opts) do
-        audit(cfg, opts, :create, row, nil)
-        {{:ok, row.id}, %{meta | secret_id: row.id}, :ok}
+           %Ecto.Changeset{valid?: true} = cs <- Secret.changeset(%Secret{}, attrs) do
+        id = Ecto.UUID.generate()
+        struct = %{Ecto.Changeset.apply_changes(cs) | id: id}
+        meta = %{meta | secret_id: id}
+
+        with :ok <- authorize(cfg, opts, :put, meta_for(struct), struct),
+             {:ok, sealed} <- Envelope.seal(struct, Value.wrap(value), cfg.key_provider),
+             {:ok, row} <-
+               cfg.store.insert(Ecto.Changeset.change(cs, crypto(sealed, id)), cfg.store_opts) do
+          audit(cfg, opts, :create, row, nil)
+          {{:ok, row.id}, meta}
+        else
+          {:error, reason} -> {{:error, reason}, meta}
+        end
       else
-        {:error, reason} -> {{:error, reason}, meta, reason}
-        _ -> {{:error, :invalid}, meta, :invalid}
+        {:error, reason} -> {{:error, reason}, meta}
+        _ -> {{:error, :invalid}, meta}
       end
     end)
   end
 
-  @doc "Re-encrypts `id` with `value` under a new DEK and IVs."
+  @doc "Re-encrypts `id` with `value` under a new DEK and IVs, in one locking transaction."
   @spec update(String.t(), binary | map, keyword) :: {:ok, Ecto.UUID.t()} | {:error, reason}
   def update(id, value, opts \\ []) do
     cfg = config(opts)
@@ -81,25 +100,42 @@ defmodule ExSecrets do
     traced(:update, meta, fn ->
       with :ok <- require_repo(cfg),
            :ok <- valid_value(value),
-           {:ok, secret} <- cfg.store.get(id, cfg.store_opts),
-           meta = %{meta | secret_id: secret.id, owner_type: secret.owner_type},
-           :ok <- authorize(cfg, opts, :update, meta_for(secret)),
-           {:ok, sealed} <- Envelope.seal(secret, Value.wrap(value), cfg.key_provider),
-           {:ok, row} <-
-             cfg.store.update(
-               Ecto.Changeset.change(secret, crypto(sealed, secret.id)),
+           {:ok, result} <-
+             cfg.store.transaction(
+               fn -> do_update(cfg, opts, id, value, meta) end,
                cfg.store_opts
              ) do
-        audit(cfg, opts, :update, row, nil)
-        {{:ok, row.id}, meta, :ok}
+        result
       else
-        {:error, reason} -> {{:error, reason}, meta, reason}
-        _ -> {{:error, :invalid}, meta, :invalid}
+        {:error, reason} -> {{:error, reason}, meta}
       end
     end)
   end
 
-  @doc "Decrypts `id` into an `ExSecrets.Value`; touches the row on success."
+  defp do_update(cfg, opts, id, value, meta) do
+    case cfg.store.get_for_update(id, cfg.store_opts) do
+      {:ok, secret} ->
+        meta = %{meta | secret_id: secret.id, owner_type: secret.owner_type}
+
+        with :ok <- authorize(cfg, opts, :update, meta_for(secret), secret),
+             {:ok, sealed} <- Envelope.seal(secret, Value.wrap(value), cfg.key_provider),
+             {:ok, row} <-
+               cfg.store.update(
+                 Ecto.Changeset.change(secret, crypto(sealed, secret.id)),
+                 cfg.store_opts
+               ) do
+          audit(cfg, opts, :update, row, nil)
+          {{:ok, row.id}, meta}
+        else
+          {:error, reason} -> {{:error, reason}, meta}
+        end
+
+      {:error, reason} ->
+        {{:error, reason}, meta}
+    end
+  end
+
+  @doc "Decrypts `id` into an `ExSecrets.Value`; touches the row (best-effort) on success."
   @spec fetch(String.t(), keyword) :: {:ok, Value.t()} | {:error, reason}
   def fetch(id, opts \\ []) do
     cfg = config(opts)
@@ -110,31 +146,42 @@ defmodule ExSecrets do
            {:ok, secret} <- cfg.store.get(id, cfg.store_opts) do
         meta = %{meta | secret_id: secret.id, owner_type: secret.owner_type}
 
-        with :ok <- authorize(cfg, opts, :fetch, meta_for(secret)),
+        with :ok <- authorize_fetch(cfg, opts, secret),
              {:ok, value} <- Envelope.open(secret, cfg.key_provider) do
-          _ = cfg.store.touch(secret, cfg.store_opts)
+          touch(cfg, secret)
           audit(cfg, opts, :fetch, secret, nil)
-          {{:ok, value}, meta, :ok}
+          {{:ok, value}, meta}
         else
           {:error, reason} ->
+            reason = normalize(reason)
             audit(cfg, opts, :fetch_failed, secret, reason)
-            {{:error, reason}, meta, reason}
+            {{:error, reason}, meta}
         end
       else
-        {:error, reason} -> {{:error, reason}, meta, reason}
+        {:error, reason} -> {{:error, reason}, meta}
       end
     end)
   end
 
-  @doc "Metadata for `id`; never the value or any crypto field."
-  @spec describe(String.t(), keyword) :: {:ok, map} | {:error, :not_found | :invalid}
+  @doc "Metadata for `id`; never the value or any crypto field. Policy action `:describe`."
+  @spec describe(String.t(), keyword) :: {:ok, map} | {:error, reason}
   def describe(id, opts \\ []) do
     cfg = config(opts)
+    meta = %{secret_id: safe_id(id), owner_type: nil, action: :describe}
 
-    with :ok <- require_repo(cfg),
-         {:ok, secret} <- cfg.store.get(id, cfg.store_opts) do
-      {:ok, describe_map(secret)}
-    end
+    traced(:describe, meta, fn ->
+      with :ok <- require_repo(cfg),
+           {:ok, secret} <- cfg.store.get(id, cfg.store_opts) do
+        meta = %{meta | secret_id: secret.id, owner_type: secret.owner_type}
+
+        case authorize(cfg, opts, :describe, meta_for(secret), secret) do
+          :ok -> {{:ok, describe_map(secret)}, meta}
+          {:error, reason} -> {{:error, reason}, meta}
+        end
+      else
+        {:error, reason} -> {{:error, reason}, meta}
+      end
+    end)
   end
 
   @doc "Deletes `id`."
@@ -145,32 +192,46 @@ defmodule ExSecrets do
 
     traced(:delete, meta, fn ->
       with :ok <- require_repo(cfg),
-           {:ok, secret} <- cfg.store.get(id, cfg.store_opts),
-           meta = %{meta | secret_id: secret.id, owner_type: secret.owner_type},
-           :ok <- authorize(cfg, opts, :delete, meta_for(secret)),
-           {:ok, _} <- cfg.store.delete(secret, cfg.store_opts) do
-        audit(cfg, opts, :delete, secret, nil)
-        {:ok, meta, :ok}
+           {:ok, secret} <- cfg.store.get(id, cfg.store_opts) do
+        meta = %{meta | secret_id: secret.id, owner_type: secret.owner_type}
+
+        with :ok <- authorize(cfg, opts, :delete, meta_for(secret), secret),
+             {:ok, _} <- cfg.store.delete(secret, cfg.store_opts) do
+          audit(cfg, opts, :delete, secret, nil)
+          {:ok, meta}
+        else
+          {:error, reason} -> {{:error, reason}, meta}
+        end
       else
-        {:error, reason} -> {{:error, reason}, meta, reason}
+        {:error, reason} -> {{:error, reason}, meta}
       end
     end)
   end
 
-  @doc "Secrets of `owner_type` whose owner id is not in `existing_owner_ids`. Deletes nothing."
-  @spec orphans(String.t(), [term], keyword) :: [map]
-  def orphans(owner_type, existing_owner_ids, opts \\ []) when is_list(existing_owner_ids) do
-    import Ecto.Query
+  @doc """
+  Secrets of `owner_type` whose owner id is not in `existing_owner_ids` (ids compared as
+  text). Maintenance: applies no policy and deletes nothing.
+  """
+  @spec orphans(String.t(), [term], keyword) :: {:ok, [map]} | {:error, reason}
+  def orphans(owner_type, existing_owner_ids, opts \\ []) do
     cfg = config(opts)
-    ids = Enum.map(existing_owner_ids, &to_string/1)
-    repo = Keyword.fetch!(cfg.store_opts, :repo)
-    qopts = if p = cfg.store_opts[:prefix], do: [prefix: p], else: []
+    meta = %{secret_id: nil, owner_type: safe_type(owner_type), action: :orphans}
 
-    Secret
-    |> where([s], s.owner_type == ^owner_type and s.owner_id not in ^ids)
-    |> order_by([s], s.inserted_at)
-    |> repo.all(qopts)
-    |> Enum.map(&describe_map/1)
+    traced(:orphans, meta, fn ->
+      with :ok <- require_repo(cfg),
+           true <- (valid_type?(owner_type) and is_list(existing_owner_ids)) || {:error, :invalid},
+           {:ok, ids} <- to_texts(existing_owner_ids),
+           {:ok, rows} <- cfg.store.list_by_owner_type(owner_type, cfg.store_opts) do
+        known = MapSet.new(ids)
+
+        {{:ok,
+          rows |> Enum.reject(&MapSet.member?(known, &1.owner_id)) |> Enum.map(&describe_map/1)},
+         meta}
+      else
+        {:error, reason} -> {{:error, reason}, meta}
+        _ -> {{:error, :invalid}, meta}
+      end
+    end)
   end
 
   # -- internals --------------------------------------------------------------------------
@@ -211,14 +272,68 @@ defmodule ExSecrets do
   defp to_text(id) when is_binary(id) or is_atom(id) or is_number(id), do: to_string(id)
   defp to_text(_), do: nil
 
-  defp authorize(cfg, opts, action, meta) do
+  defp authorize(cfg, opts, action, meta, %Secret{} = secret) do
     actor = Keyword.get(opts, :actor, :system)
 
     case cfg.policy.authorize(actor, action, meta) do
+      :ok ->
+        :ok
+
+      _ ->
+        audit(cfg, opts, :denied, secret, action)
+        {:error, :unauthorized}
+    end
+  end
+
+  defp authorize_fetch(cfg, opts, secret) do
+    case cfg.policy.authorize(Keyword.get(opts, :actor, :system), :fetch, meta_for(secret)) do
       :ok -> :ok
       _ -> {:error, :unauthorized}
     end
   end
+
+  # Best-effort: never fails or poisons the caller's transaction.
+  defp touch(cfg, secret) do
+    repo = cfg.repo
+
+    if repo.in_transaction?() do
+      repo.query!("SAVEPOINT ex_secrets_touch")
+
+      try do
+        {:ok, _} = cfg.store.touch(secret, cfg.store_opts)
+        repo.query!("RELEASE SAVEPOINT ex_secrets_touch")
+      rescue
+        _ -> _ = repo.query("ROLLBACK TO SAVEPOINT ex_secrets_touch")
+      catch
+        _, _ -> _ = repo.query("ROLLBACK TO SAVEPOINT ex_secrets_touch")
+      end
+    else
+      cfg.store.touch(secret, cfg.store_opts)
+    end
+
+    :ok
+  rescue
+    _ -> :ok
+  catch
+    _, _ -> :ok
+  end
+
+  defp valid_type?(t), do: is_binary(t) and t != ""
+  defp safe_type(t) when is_binary(t), do: t
+  defp safe_type(_), do: nil
+
+  defp to_texts(list) do
+    Enum.reduce_while(list, {:ok, []}, fn id, {:ok, acc} ->
+      case to_text(id) do
+        nil -> {:halt, {:error, :invalid}}
+        t -> {:cont, {:ok, [t | acc]}}
+      end
+    end)
+  end
+
+  @errors [:not_found, :decryption_failed, :key_unavailable, :unauthorized, :invalid, :conflict]
+  defp normalize(r) when r in @errors, do: r
+  defp normalize(_), do: :invalid
 
   defp meta_for(%Secret{} = s),
     do: %{
@@ -282,10 +397,18 @@ defmodule ExSecrets do
     end
   end
 
-  # fun returns {result, final_meta, result_tag}
+  # fun returns {result, final_meta}; errors are normalised here.
   defp traced(action, start_meta, fun) do
     :telemetry.span([:ex_secrets, action], start_meta, fn ->
-      {result, meta, tag} = fun.()
+      {result, meta} = fun.()
+
+      result =
+        case result do
+          {:error, r} -> {:error, normalize(r)}
+          other -> other
+        end
+
+      tag = with {:error, r} <- result, do: r, else: (_ -> :ok)
       {result, Map.put(meta, :result, tag)}
     end)
   end

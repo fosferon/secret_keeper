@@ -9,6 +9,9 @@ defmodule ExSecrets.Store do
   @type error :: :not_found | :conflict | Ecto.Changeset.t()
 
   @callback get(id :: String.t(), opts) :: {:ok, Secret.t()} | {:error, :not_found}
+  @doc "Loads the row locking it for update. Must be called inside `transaction/2`."
+  @callback get_for_update(id :: String.t(), opts) :: {:ok, Secret.t()} | {:error, :not_found}
+  @callback list_by_owner_type(owner_type :: String.t(), opts) :: {:ok, [Secret.t()]}
   @callback get_by_owner_name(
               owner_type :: String.t(),
               owner_id :: term,

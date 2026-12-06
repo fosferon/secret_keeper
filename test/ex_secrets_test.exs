@@ -138,8 +138,8 @@ defmodule ExSecretsTest do
     {:ok, _} = ExSecrets.put({"site", 1}, "a", "password", "x", opts)
     {:ok, id2} = ExSecrets.put({"site", 2}, "a", "password", "x", opts)
     {:ok, _} = ExSecrets.put({"other", 3}, "a", "password", "x", opts)
-    assert [%{id: ^id2, owner_id: "2"}] = ExSecrets.orphans("site", [1], opts)
-    assert [] = ExSecrets.orphans("site", [1, "2"], opts)
+    assert {:ok, [%{id: ^id2, owner_id: "2"}]} = ExSecrets.orphans("site", [1], opts)
+    assert {:ok, []} = ExSecrets.orphans("site", [1, "2"], opts)
   end
 
   test "audit failure does not break put/fetch or poison the transaction", %{opts: opts} do

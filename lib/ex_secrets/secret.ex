@@ -39,12 +39,39 @@ defmodule ExSecrets.Secret do
     |> validate_format(:name, ~r/\A[a-z0-9][a-z0-9_.-]{0,127}\z/)
     |> validate_length(:owner_id, min: 1)
     |> validate_format(:owner_type, ~r/\A[a-z][a-z0-9_]{0,63}\z/)
+    |> validate_text([:owner_type, :owner_id, :name, :secret_type])
     |> validate_json_safe(:metadata)
+    |> validate_metadata_text()
     |> unique_constraint(:name,
       name: :ex_secrets_owner_type_owner_id_name_index,
       message: "has already been taken"
     )
   end
+
+  defp validate_text(changeset, fields) do
+    Enum.reduce(fields, changeset, fn field, cs ->
+      validate_change(cs, field, fn _, v ->
+        if clean_text?(v), do: [], else: [{field, "must be valid text without NUL"}]
+      end)
+    end)
+  end
+
+  defp validate_metadata_text(changeset) do
+    validate_change(changeset, :metadata, fn _, v ->
+      if clean_deep?(v), do: [], else: [{:metadata, "must be valid text without NUL"}]
+    end)
+  end
+
+  defp clean_text?(v) when is_binary(v), do: String.valid?(v) and not String.contains?(v, <<0>>)
+  defp clean_text?(_), do: true
+
+  defp clean_deep?(v) when is_binary(v), do: clean_text?(v)
+
+  defp clean_deep?(v) when is_map(v),
+    do: Enum.all?(v, fn {k, x} -> clean_deep?(k) and clean_deep?(x) end)
+
+  defp clean_deep?(v) when is_list(v), do: Enum.all?(v, &clean_deep?/1)
+  defp clean_deep?(_), do: true
 
   defp validate_json_safe(changeset, field) do
     validate_change(changeset, field, fn _, value ->

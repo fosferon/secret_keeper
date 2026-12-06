@@ -16,6 +16,34 @@ defmodule ExSecrets.Store.Ecto do
   end
 
   @impl true
+  def get_for_update(id, opts) do
+    repo = repo!(opts)
+
+    case Ecto.UUID.cast(id) do
+      {:ok, uuid} ->
+        Secret
+        |> where([s], s.id == ^uuid)
+        |> lock("FOR UPDATE")
+        |> repo.one(rp(opts))
+        |> found()
+
+      :error ->
+        {:error, :not_found}
+    end
+  end
+
+  @impl true
+  def list_by_owner_type(owner_type, opts) do
+    repo = repo!(opts)
+
+    {:ok,
+     Secret
+     |> where([s], s.owner_type == ^owner_type)
+     |> order_by([s], s.inserted_at)
+     |> repo.all(rp(opts))}
+  end
+
+  @impl true
   def get_by_owner_name(owner_type, owner_id, name, opts) do
     repo = repo!(opts)
     owner_id = to_string(owner_id)
@@ -83,6 +111,8 @@ defmodule ExSecrets.Store.Ecto do
       {:error, %Ecto.Changeset{} = cs} ->
         if conflict?(cs), do: {:error, :conflict}, else: {:error, cs}
     end
+  rescue
+    Ecto.StaleEntryError -> {:error, :not_found}
   end
 
   defp conflict?(%Ecto.Changeset{errors: errors}) do
