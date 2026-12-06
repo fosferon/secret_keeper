@@ -29,6 +29,13 @@ defmodule ExSecrets.Migration do
       timestamps(type: :utc_datetime_usec)
     end
 
+    create(
+      constraint(:ex_secrets, :ex_secrets_payload_format_check,
+        check: "payload_format IN ('binary','json')",
+        prefix: prefix
+      )
+    )
+
     create_if_not_exists(
       unique_index(:ex_secrets, [:owner_type, :owner_id, :name], prefix: prefix)
     )

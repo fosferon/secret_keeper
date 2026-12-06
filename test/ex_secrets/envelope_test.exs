@@ -98,4 +98,114 @@ defmodule ExSecrets.EnvelopeTest do
     refute out =~ "wrapped_dek"
     refute out =~ "ciphertext"
   end
+
+  describe "hardening" do
+    import ExUnit.CaptureLog
+
+    test "uppercase UUID is canonicalised, stored and opens" do
+      cfg = TestKeys.config()
+      id = Ecto.UUID.generate()
+      {:ok, sealed} = Envelope.seal(base(id: String.upcase(id)), Value.wrap("v"), cfg)
+      assert sealed.id == id
+      assert {:ok, _} = Envelope.open(sealed, cfg)
+      assert {:error, :invalid} = Envelope.seal(base(id: "not-a-uuid"), Value.wrap("v"), cfg)
+    end
+
+    test "wrong-length key from a provider is key_unavailable and never logged" do
+      cfg = {TestKeys.Short, []}
+      key = TestKeys.Short.key()
+
+      log =
+        capture_log(fn ->
+          assert {:error, :key_unavailable} = Envelope.seal(base(), Value.wrap("v"), cfg)
+          sealed = seal!(base(), "v", TestKeys.config())
+          assert {:error, :key_unavailable} = Envelope.open(%{sealed | key_id: "short"}, cfg)
+          assert {:error, :key_unavailable} = Envelope.rewrap(sealed, "short", cfg)
+        end)
+
+      assert log =~ "invalid key length"
+      assert log =~ "TestKeys.Short"
+      refute log =~ key
+      refute log =~ Base.encode64(key)
+    end
+
+    test "Cipher.encrypt with a bad key raises without leaking it" do
+      key = "sixteen-byte-key"
+      e = assert_raise ArgumentError, fn -> ExSecrets.Cipher.encrypt(key, "x", "aad") end
+      refute e.message =~ key
+    end
+
+    test "structs are rejected" do
+      assert_raise ArgumentError, fn -> Value.wrap(%URI{}) end
+      assert {:error, :invalid} = Envelope.seal(base(), %Value{value: %URI{}}, TestKeys.config())
+    end
+
+    test "known-answer AADs" do
+      {_, opts} = cfg = TestKeys.config(["k1"], "k1")
+      id = "0b0c2f2a-5a1e-4c63-9d3a-2f1d8a7a1111"
+      s = base(id: id, owner_type: "site", owner_id: "42", secret_type: "password")
+      sealed = seal!(s, "v", cfg)
+      kek = opts[:keys]["k1"]
+
+      wrap_aad = "exsecrets:v2:wrap:" <> id <> ":k1"
+      pay_aad = "exsecrets:v2:site:42:" <> id <> ":password"
+
+      dek =
+        :crypto.crypto_one_time_aead(
+          :aes_256_gcm,
+          kek,
+          sealed.dek_iv,
+          sealed.wrapped_dek,
+          wrap_aad,
+          sealed.dek_tag,
+          false
+        )
+
+      assert is_binary(dek)
+
+      assert "v" ==
+               :crypto.crypto_one_time_aead(
+                 :aes_256_gcm,
+                 dek,
+                 sealed.iv,
+                 sealed.ciphertext,
+                 pay_aad,
+                 sealed.tag,
+                 false
+               )
+    end
+
+    test "payload AAD id alone fails open even with a valid wrap for the forged id" do
+      {_, opts} = cfg = TestKeys.config(["k1"], "k1")
+      sealed = seal!(base(), "v", cfg)
+      kek = opts[:keys]["k1"]
+      forged = Ecto.UUID.generate()
+
+      {:ok, dek} =
+        ExSecrets.Cipher.decrypt(
+          kek,
+          sealed.dek_iv,
+          sealed.wrapped_dek,
+          sealed.dek_tag,
+          "exsecrets:v2:wrap:" <> sealed.id <> ":k1"
+        )
+
+      {iv, w, t} = ExSecrets.Cipher.encrypt(kek, dek, "exsecrets:v2:wrap:" <> forged <> ":k1")
+      forged_s = %{sealed | id: forged, wrapped_dek: w, dek_iv: iv, dek_tag: t}
+      assert {:error, :decryption_failed} = Envelope.open(forged_s, cfg)
+    end
+
+    test "empty identity is rejected" do
+      cfg = TestKeys.config()
+
+      for f <- [:owner_type, :owner_id, :secret_type] do
+        assert {:error, :invalid} = Envelope.seal(base([{f, ""}]), Value.wrap("v"), cfg)
+      end
+    end
+
+    test "rewrap with bad arguments is invalid" do
+      assert {:error, :invalid} = Envelope.rewrap(%Secret{}, nil, nil)
+      assert {:error, :invalid} = Envelope.rewrap(:nope, "k1", nil)
+    end
+  end
 end

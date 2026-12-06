@@ -13,7 +13,11 @@ defmodule ExSecrets.Value do
   @opaque t :: %__MODULE__{value: binary() | map()}
 
   @spec wrap(binary() | map()) :: t()
-  def wrap(value) when is_binary(value) or is_map(value), do: %__MODULE__{value: value}
+  def wrap(value) when is_binary(value), do: %__MODULE__{value: value}
+  def wrap(value) when is_map(value) and not is_struct(value), do: %__MODULE__{value: value}
+
+  def wrap(_),
+    do: raise(ArgumentError, "ExSecrets.Value.wrap/1 accepts a binary or a plain map")
 
   @spec reveal(t()) :: binary() | map()
   def reveal(%__MODULE__{value: value}), do: value

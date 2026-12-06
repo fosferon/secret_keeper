@@ -2,6 +2,12 @@ defmodule ExSecrets.Envelope do
   @moduledoc """
   v2 envelope: a per-secret DEK encrypts the payload, a master key (KEK) named by `key_id`
   wraps the DEK. Both AADs are recomputed from the row on every operation and never stored.
+
+  Maps are JSON-encoded, so they round-trip with string keys.
+
+  Threat-model note: `name` and `payload_format` are not authenticated. An attacker with SQL
+  write access can swap the names of two secrets of the same owner (and type), or flip
+  `payload_format`, which can only make `open/2` fail or return the other secret's value.
   """
   alias ExSecrets.{Cipher, KeyProvider, Secret, Value}
 
@@ -10,7 +16,9 @@ defmodule ExSecrets.Envelope do
   @spec seal(Secret.t(), Value.t(), config) ::
           {:ok, Secret.t()} | {:error, :key_unavailable | :invalid}
   def seal(%Secret{id: id} = s, %Value{} = value, config) when is_binary(id) do
-    with {:ok, payload, format} <- encode(Value.reveal(value)),
+    with {:ok, id} <- canonical_id(id),
+         s = %{s | id: id},
+         {:ok, payload, format} <- encode(Value.reveal(value)),
          {:ok, key_id} <- KeyProvider.current(config),
          {:ok, kek} <- KeyProvider.fetch(key_id, config),
          true <- valid_identity?(s) or {:error, :invalid} do
@@ -48,11 +56,21 @@ defmodule ExSecrets.Envelope do
 
   @spec rewrap(Secret.t(), String.t(), config) ::
           {:ok, Secret.t()} | {:error, :decryption_failed | :key_unavailable}
-  def rewrap(%Secret{id: id} = s, to_key_id, config) when is_binary(to_key_id) do
+  def rewrap(%Secret{id: id} = s, to_key_id, config)
+      when is_binary(to_key_id) and is_binary(id) do
     with {:ok, dek} <- unwrap(s, config),
          {:ok, kek} <- KeyProvider.fetch(to_key_id, config) do
       {dek_iv, wrapped, dek_tag} = Cipher.encrypt(kek, dek, wrap_aad(id, to_key_id))
       {:ok, %{s | key_id: to_key_id, wrapped_dek: wrapped, dek_iv: dek_iv, dek_tag: dek_tag}}
+    end
+  end
+
+  def rewrap(_, _, _), do: {:error, :invalid}
+
+  defp canonical_id(id) do
+    case Ecto.UUID.cast(id) do
+      {:ok, id} -> {:ok, id}
+      :error -> {:error, :invalid}
     end
   end
 
@@ -73,11 +91,11 @@ defmodule ExSecrets.Envelope do
   defp wrap_aad(id, key_id), do: "exsecrets:v2:wrap:" <> to_string(id) <> ":" <> key_id
 
   defp valid_identity?(%Secret{owner_type: t, owner_id: o, secret_type: st}),
-    do: not is_nil(t) and not is_nil(o) and not is_nil(st)
+    do: Enum.all?([t, o, st], &(is_binary(&1) and &1 != ""))
 
   defp encode(bin) when is_binary(bin), do: {:ok, bin, "binary"}
 
-  defp encode(map) when is_map(map) do
+  defp encode(map) when is_map(map) and not is_struct(map) do
     case Jason.encode(map) do
       {:ok, json} -> {:ok, json, "json"}
       _ -> {:error, :invalid}

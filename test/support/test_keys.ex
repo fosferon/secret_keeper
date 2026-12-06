@@ -21,3 +21,16 @@ defmodule ExSecrets.TestKeys do
     {__MODULE__, current: current || hd(ids), keys: keys}
   end
 end
+
+defmodule ExSecrets.TestKeys.Short do
+  @moduledoc "Test-only provider returning a key of the wrong length."
+  @behaviour ExSecrets.KeyProvider
+
+  @key :binary.copy("S", 16)
+  def key, do: @key
+
+  @impl true
+  def current_key_id(_), do: {:ok, "short"}
+  @impl true
+  def fetch_key(_, _), do: {:ok, @key}
+end

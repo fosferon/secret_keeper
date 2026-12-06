@@ -21,6 +21,9 @@ defmodule ExSecrets.Cipher do
     {iv, ciphertext, tag}
   end
 
+  def encrypt(_key, _plaintext, _aad),
+    do: raise(ArgumentError, "ExSecrets.Cipher.encrypt/3 requires a 32-byte key and binaries")
+
   @spec decrypt(binary(), binary(), binary(), binary(), binary()) ::
           {:ok, binary()} | {:error, :decryption_failed}
   def decrypt(key, iv, ciphertext, tag, aad)

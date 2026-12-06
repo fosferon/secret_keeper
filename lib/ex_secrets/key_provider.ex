@@ -23,10 +23,20 @@ defmodule ExSecrets.KeyProvider do
   @spec fetch(String.t(), config() | nil) :: {:ok, <<_::256>>} | {:error, :key_unavailable}
   def fetch(key_id, config \\ nil) do
     case resolve(config) do
-      {mod, opts} -> mod.fetch_key(key_id, opts)
+      {mod, opts} -> validate_key(mod, mod.fetch_key(key_id, opts))
       nil -> {:error, :key_unavailable}
     end
   end
+
+  defp validate_key(_mod, {:ok, <<_::256>> = key}), do: {:ok, key}
+
+  defp validate_key(mod, {:ok, _}) do
+    require Logger
+    Logger.error("ex_secrets: key provider #{inspect(mod)} returned an invalid key length")
+    {:error, :key_unavailable}
+  end
+
+  defp validate_key(_mod, _), do: {:error, :key_unavailable}
 
   defp resolve({mod, opts}) when is_atom(mod) and is_list(opts), do: {mod, opts}
   defp resolve(nil), do: normalize_config(Application.get_env(:ex_secrets, :key_provider))
