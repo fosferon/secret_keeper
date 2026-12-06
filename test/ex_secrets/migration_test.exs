@@ -28,4 +28,11 @@ defmodule ExSecrets.MigrationTest do
       Sandbox.mode(TestRepo, :manual)
     end
   end
+
+  test "an invalid prefix raises ArgumentError before any SQL" do
+    for bad <- ["a;b", "x\"y", "1abc", "", "a b", :atom, 5] do
+      assert_raise ArgumentError, fn -> ExSecrets.Migration.up(prefix: bad) end
+      assert_raise ArgumentError, fn -> ExSecrets.Migration.down(prefix: bad) end
+    end
+  end
 end

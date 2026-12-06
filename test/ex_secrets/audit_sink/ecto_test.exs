@@ -38,7 +38,10 @@ defmodule ExSecrets.AuditSink.EctoTest do
           {:system, "system"},
           {{"user", 12}, "user:12"},
           {{"user", "ab"}, "user:ab"},
-          {{:user, 1}, "unknown"},
+          {{:user, 1}, "user:1"},
+          {{"user", nil}, "user:unknown"},
+          {{"user", {1, 2}}, "user:unknown"},
+          {{nil, 1}, "unknown"},
           {"someone", "unknown"},
           {nil, "unknown"},
           {%{id: 1}, "unknown"}
@@ -87,6 +90,40 @@ defmodule ExSecrets.AuditSink.EctoTest do
     log =
       capture_log(fn ->
         assert :ok = AuditSink.Ecto.record(%{action: nil, actor: :system}, @opts)
+      end)
+
+    assert log =~ "audit"
+  end
+
+  test "never raises on unprintable fields" do
+    log =
+      capture_log(fn ->
+        assert :ok =
+                 AuditSink.Ecto.record(
+                   %{action: {:fetch, 1}, actor: :system, secret_id: {:x, 1}, owner_type: "site"},
+                   @opts
+                 )
+
+        assert :ok = AuditSink.Ecto.record(%{action: "fetch", actor: :system, reason: {1}}, @opts)
+        assert :ok = AuditSink.Ecto.record(:garbage, @opts)
+      end)
+
+    assert log =~ "audit"
+  end
+
+  test "an already-aborted caller transaction is swallowed with a warning" do
+    log =
+      capture_log(fn ->
+        TestRepo.transaction(fn ->
+          try do
+            TestRepo.query!("SELECT * FROM no_such_table_xyz")
+          rescue
+            _ -> :ok
+          end
+
+          assert :ok = AuditSink.Ecto.record(event(:system), @opts)
+          TestRepo.rollback(:done)
+        end)
       end)
 
     assert log =~ "audit"

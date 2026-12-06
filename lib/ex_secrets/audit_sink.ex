@@ -15,17 +15,23 @@ defmodule ExSecrets.AuditSink do
 
   @callback record(event, opts :: keyword) :: :ok
 
-  @doc "Actor as audit text: `:system` -> \"system\", `{type, id}` -> \"type:id\", else \"unknown\"."
+  @doc """
+  Actor as audit text: `:system` -> "system", `{type, id}` (binary or atom type) -> "type:id",
+  anything else -> "unknown". An unprintable or nil id becomes "unknown".
+  """
   @spec actor_text(term) :: String.t()
   def actor_text(:system), do: "system"
 
-  def actor_text({type, id}) when is_binary(type) do
-    type <> ":" <> to_string_or_unknown(id)
+  def actor_text({type, id}) when is_binary(type) or (is_atom(type) and not is_nil(type)) do
+    to_string(type) <> ":" <> safe_text(id)
   end
 
   def actor_text(_), do: "unknown"
 
-  defp to_string_or_unknown(id) do
-    if String.Chars.impl_for(id), do: to_string(id), else: "unknown"
-  end
+  @doc "Total stringifier: binary as-is, atom/number via `to_string/1`, anything else \"unknown\"."
+  @spec safe_text(term) :: String.t()
+  def safe_text(v) when is_binary(v), do: v
+  def safe_text(nil), do: "unknown"
+  def safe_text(v) when is_atom(v) or is_number(v), do: to_string(v)
+  def safe_text(_), do: "unknown"
 end

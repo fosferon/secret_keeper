@@ -1,8 +1,11 @@
 defmodule ExSecrets.AuditSink.Ecto do
   @moduledoc """
   Default audit sink: inserts an `ExSecrets.AuditEvent`. Failure is logged (action and secret
-  id only) and swallowed. Inside a transaction the insert runs under a savepoint so a failed
-  insert does not abort the caller's transaction.
+  id only) and swallowed; `record/2` never raises. Inside a transaction the insert runs under
+  a savepoint so a failed insert does not abort the caller's transaction.
+
+  Known limit: the audit row is written in the caller's transaction, so it is lost if the
+  caller rolls back.
   """
   @behaviour ExSecrets.AuditSink
 
@@ -13,6 +16,18 @@ defmodule ExSecrets.AuditSink.Ecto do
 
   @impl true
   def record(event, opts) do
+    try do
+      do_record(event, opts)
+    rescue
+      _ -> warn(event)
+    catch
+      _, _ -> warn(event)
+    end
+
+    :ok
+  end
+
+  defp do_record(event, opts) do
     repo = Keyword.fetch!(opts, :repo)
     row = build(event)
     insert_opts = if p = opts[:prefix], do: [prefix: p], else: []
@@ -20,10 +35,8 @@ defmodule ExSecrets.AuditSink.Ecto do
     if repo.in_transaction?() do
       with_savepoint(repo, row, insert_opts, event)
     else
-      attempt(repo, row, insert_opts, event)
+      repo.insert!(row, insert_opts)
     end
-
-    :ok
   end
 
   defp with_savepoint(repo, row, insert_opts, event) do
@@ -39,27 +52,27 @@ defmodule ExSecrets.AuditSink.Ecto do
     end
   end
 
-  defp attempt(repo, row, insert_opts, event) do
-    repo.insert!(row, insert_opts)
-  rescue
-    _ -> warn(event)
-  end
-
   defp build(event) do
     %AuditEvent{
       secret_id: event[:secret_id],
-      owner_type: event[:owner_type],
-      owner_id: if(event[:owner_id], do: to_string(event[:owner_id])),
-      action: if(event[:action], do: to_string(event[:action])),
+      owner_type: opt_text(event[:owner_type]),
+      owner_id: opt_text(event[:owner_id]),
+      action: opt_text(event[:action]),
       actor: AuditSink.actor_text(event[:actor]),
-      reason: if(event[:reason], do: to_string(event[:reason])),
+      reason: opt_text(event[:reason]),
       inserted_at: DateTime.utc_now()
     }
   end
 
+  defp opt_text(nil), do: nil
+  defp opt_text(v), do: AuditSink.safe_text(v)
+
   defp warn(event) do
+    event = if is_map(event), do: event, else: %{}
+
     Logger.warning(
-      "ex_secrets audit write failed (action=#{event[:action]} secret_id=#{event[:secret_id]})"
+      "ex_secrets audit write failed (action=#{AuditSink.safe_text(event[:action])} " <>
+        "secret_id=#{AuditSink.safe_text(event[:secret_id])})"
     )
   end
 end

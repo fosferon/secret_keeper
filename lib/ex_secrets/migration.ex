@@ -6,7 +6,7 @@ defmodule ExSecrets.Migration do
   use Ecto.Migration
 
   def up(opts \\ []) do
-    prefix = opts[:prefix]
+    prefix = validate_prefix!(opts[:prefix])
 
     create_if_not_exists table(:ex_secrets, primary_key: false, prefix: prefix) do
       add(:id, :uuid, primary_key: true)
@@ -29,16 +29,16 @@ defmodule ExSecrets.Migration do
       timestamps(type: :utc_datetime_usec)
     end
 
-    schema = prefix || "public"
+    regclass = if prefix, do: ~s("#{prefix}"."ex_secrets"), else: "ex_secrets"
 
     execute("""
     DO $$ BEGIN
       IF NOT EXISTS (
         SELECT 1 FROM pg_constraint
         WHERE conname = 'ex_secrets_payload_format_check'
-          AND conrelid = '"#{schema}"."ex_secrets"'::regclass
+          AND conrelid = to_regclass('#{regclass}')
       ) THEN
-        ALTER TABLE "#{schema}"."ex_secrets"
+        ALTER TABLE #{qualified(prefix)}
           ADD CONSTRAINT ex_secrets_payload_format_check
           CHECK (payload_format IN ('binary','json'));
       END IF;
@@ -65,8 +65,21 @@ defmodule ExSecrets.Migration do
   end
 
   def down(opts \\ []) do
-    prefix = opts[:prefix]
+    prefix = validate_prefix!(opts[:prefix])
     drop_if_exists(table(:ex_secrets_audit, prefix: prefix))
     drop_if_exists(table(:ex_secrets, prefix: prefix))
+  end
+
+  defp qualified(nil), do: "ex_secrets"
+  defp qualified(prefix), do: ~s("#{prefix}"."ex_secrets")
+
+  defp validate_prefix!(nil), do: nil
+
+  defp validate_prefix!(prefix) do
+    if is_binary(prefix) and Regex.match?(~r/\A[A-Za-z_][A-Za-z0-9_]*\z/, prefix) do
+      prefix
+    else
+      raise ArgumentError, "invalid ex_secrets migration prefix"
+    end
   end
 end
