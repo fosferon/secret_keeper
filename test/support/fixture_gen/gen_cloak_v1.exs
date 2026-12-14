@@ -1,4 +1,4 @@
-# Generates test/fixtures/cloak_v1.json for ex_secrets from the REAL
+# Generates test/fixtures/cloak_v1.json for secret_keeper from the REAL
 # Lt.Vault (Cloak 1.1.4) and Lt.Encrypted.String / Lt.Encrypted.Map
 # (compiled beams in that application's _build/test). Throwaway keys only: the
 # CLOAK_KEY / CLOAK_KEY_V1 variables are overwritten in-process with keys

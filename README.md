@@ -1,4 +1,4 @@
-# ExSecrets
+# SecretKeeper
 
 Encrypted-at-rest secrets for Elixir and Postgres. A secret is stored once, encrypted, and
 referenced by id. Every use is audited. Keys rotate without touching the stored ciphertext.
@@ -15,46 +15,43 @@ Version 0.1.0. Requires Elixir 1.15 or later and PostgreSQL.
 
 ## Install
 
-The repository is private. Add it as a git dependency (fetched over HTTPS):
+Add `secret_keeper` to your dependencies:
 
 ```elixir
 def deps do
   [
-    {:ex_secrets, github: "fosferon/ex_secrets", tag: "v0.1.0"}
+    {:secret_keeper, "~> 0.1"}
   ]
 end
 ```
-
-The machine running `mix deps.get` needs HTTPS credentials for the repository (a git
-credential helper or a token).
 
 ## Configure
 
 ```elixir
 # config/config.exs
-config :ex_secrets,
+config :secret_keeper,
   repo: MyApp.Repo,
   prefix: nil,
-  key_provider: {ExSecrets.KeyProvider.File, path: "/etc/myapp/secrets.keyring"},
-  policy: ExSecrets.Policy.SystemOnly,
-  audit_sink: ExSecrets.AuditSink.Ecto,
-  store: ExSecrets.Store.Ecto
+  key_provider: {SecretKeeper.KeyProvider.File, path: "/etc/myapp/secrets.keyring"},
+  policy: SecretKeeper.Policy.SystemOnly,
+  audit_sink: SecretKeeper.AuditSink.Ecto,
+  store: SecretKeeper.Store.Ecto
 ```
 
 Only `:repo` and `:key_provider` need a value. The rest show the defaults. Every key can be
 overridden per call in `opts`.
 
-`ExSecrets.Policy.SystemOnly` allows the `:system` actor and refuses everyone else. Pass
-`actor: something` in `opts` to act as another actor. Plug in your own `ExSecrets.Policy` to
+`SecretKeeper.Policy.SystemOnly` allows the `:system` actor and refuses everyone else. Pass
+`actor: something` in `opts` to act as another actor. Plug in your own `SecretKeeper.Policy` to
 allow more.
 
-For development and tests, `ExSecrets.KeyProvider.Env` reads the keyring text from the
-`EX_SECRETS_KEYS` environment variable. Do not use it in production.
+For development and tests, `SecretKeeper.KeyProvider.Env` reads the keyring text from the
+`SECRET_KEEPER_KEYS` environment variable. Do not use it in production.
 
 ## Provision a key
 
 ```
-mix ex_secrets.gen.key /etc/myapp/secrets.keyring
+mix secret_keeper.gen.key /etc/myapp/secrets.keyring
 ```
 
 This creates the keyring file with mode 0600 and prints the new key id. It never prints key
@@ -72,11 +69,11 @@ To add a key later, run the same command again. A new key becomes current only w
 `--make-current`. Use `--id` to pick the id (`[a-z0-9][a-z0-9_-]{0,31}`).
 
 ```
-mix ex_secrets.gen.key /etc/myapp/secrets.keyring --id 2027a --make-current
+mix secret_keeper.gen.key /etc/myapp/secrets.keyring --id 2027a --make-current
 ```
 
 If a run is interrupted it can leave `<path>.lock` behind, and later runs refuse to start.
-Check that no other `ex_secrets.gen.key` run is active, then remove the lock file.
+Check that no other `secret_keeper.gen.key` run is active, then remove the lock file.
 
 ### File ownership
 
@@ -101,28 +98,28 @@ The provider checks the file's type and mode, not its owner.
 
 The mix tasks need Mix, which a release does not include. Two options for `gen.key`:
 
-- Run `mix ex_secrets.gen.key` from a checkout on the server (any checkout of the host app or
-  of `ex_secrets` itself, with Elixir installed; the task needs no database), pointing at the
+- Run `mix secret_keeper.gen.key` from a checkout on the server (any checkout of the host app or
+  of `secret_keeper` itself, with Elixir installed; the task needs no database), pointing at the
   server path, then fix ownership as above.
-- Or write the keyring from the release with `ExSecrets.KeyringFile`. This has no lock and no
+- Or write the keyring from the release with `SecretKeeper.KeyringFile`. This has no lock and no
   duplicate-id check of its own, so run it once and check the id is new:
 
   ```
   # a new keyring
   bin/myapp eval '
   id = "k2026a"
-  :ok = ExSecrets.KeyringFile.write("/etc/myapp/secrets.keyring",
-    %{current: id, keys: %{id => ExSecrets.Cipher.random_key()}})
+  :ok = SecretKeeper.KeyringFile.write("/etc/myapp/secrets.keyring",
+    %{current: id, keys: %{id => SecretKeeper.Cipher.random_key()}})
   IO.puts(id)'
 
   # add a key to an existing keyring and make it current
   bin/myapp eval '
   path = "/etc/myapp/secrets.keyring"
   id = "2027a"
-  {:ok, ring} = ExSecrets.KeyringFile.read(path)
+  {:ok, ring} = SecretKeeper.KeyringFile.read(path)
   false = Map.has_key?(ring.keys, id)
-  :ok = ExSecrets.KeyringFile.write(path,
-    %{current: id, keys: Map.put(ring.keys, id, ExSecrets.Cipher.random_key())})
+  :ok = SecretKeeper.KeyringFile.write(path,
+    %{current: id, keys: Map.put(ring.keys, id, SecretKeeper.Cipher.random_key())})
   IO.puts(id)'
   ```
 
@@ -132,21 +129,21 @@ The mix tasks need Mix, which a release does not include. Two options for `gen.k
 
 ## Create the tables
 
-Call `ExSecrets.Migration.up/1` from a host migration. It is safe to run twice.
+Call `SecretKeeper.Migration.up/1` from a host migration. It is safe to run twice.
 
 ```elixir
-defmodule MyApp.Repo.Migrations.AddExSecrets do
+defmodule MyApp.Repo.Migrations.AddSecretKeeper do
   use Ecto.Migration
 
-  def up, do: ExSecrets.Migration.up()
-  def down, do: ExSecrets.Migration.down()
+  def up, do: SecretKeeper.Migration.up()
+  def down, do: SecretKeeper.Migration.down()
 end
 ```
 
 For a tenant schema, pass `prefix: "tenant_schema"` to `up/1` and `down/1`, and set
-`config :ex_secrets, prefix: "tenant_schema"`.
+`config :secret_keeper, prefix: "tenant_schema"`.
 
-This creates `ex_secrets` and `ex_secrets_audit`. There is no foreign key to any host table.
+This creates `secret_keeper` and `secret_keeper_audit`. There is no foreign key to any host table.
 
 ## Use
 
@@ -154,36 +151,36 @@ Owners are `{owner_type, owner_id}`. The owner id is stored as text.
 
 ```elixir
 # put: returns the secret id. Value is a binary or a plain map.
-{:ok, id} = ExSecrets.put({"site", 3}, "smtp", "password", "hunter2")
-{:ok, api_id} = ExSecrets.put({"site", 3}, "api", "token", %{"key" => "abc"}, metadata: %{"label" => "main"})
+{:ok, id} = SecretKeeper.put({"site", 3}, "smtp", "password", "hunter2")
+{:ok, api_id} = SecretKeeper.put({"site", 3}, "api", "token", %{"key" => "abc"}, metadata: %{"label" => "main"})
 
 # a second put with the same owner and name
-{:error, :conflict} = ExSecrets.put({"site", 3}, "smtp", "password", "other")
+{:error, :conflict} = SecretKeeper.put({"site", 3}, "smtp", "password", "other")
 
-# fetch: returns an ExSecrets.Value. It prints as #ExSecrets.Value<redacted>.
-{:ok, value} = ExSecrets.fetch(id)
-"hunter2" = ExSecrets.Value.reveal(value)
+# fetch: returns an SecretKeeper.Value. It prints as #SecretKeeper.Value<redacted>.
+{:ok, value} = SecretKeeper.fetch(id)
+"hunter2" = SecretKeeper.Value.reveal(value)
 
 # update: new DEK and new IVs, in one locking transaction
-{:ok, ^id} = ExSecrets.update(id, "correct horse")
+{:ok, ^id} = SecretKeeper.update(id, "correct horse")
 
 # describe: metadata only, never the value or any crypto field.
 # key_available says whether the row's key is in the keyring (nothing is decrypted).
 {:ok, %{owner_type: "site", name: "smtp", use_count: 1, key_available: true}} =
-  ExSecrets.describe(id)
+  SecretKeeper.describe(id)
 
 # lookup: the id of a secret by owner and name (policed like describe)
-{:ok, ^id} = ExSecrets.lookup({"site", 3}, "smtp")
+{:ok, ^id} = SecretKeeper.lookup({"site", 3}, "smtp")
 
 # key_status: for a health check. :ok when the current key can be read.
-:ok = ExSecrets.key_status()
+:ok = SecretKeeper.key_status()
 
 # orphans: secrets of an owner type whose owner id is not in the list you pass.
 # Maintenance only. It applies no policy and deletes nothing.
-{:ok, orphans} = ExSecrets.orphans("site", [1, 2])
+{:ok, orphans} = SecretKeeper.orphans("site", [1, 2])
 
 # delete
-:ok = ExSecrets.delete(id)
+:ok = SecretKeeper.delete(id)
 ```
 
 Secrets are not deleted when their owner is. List orphans, check them, then delete.
@@ -201,9 +198,9 @@ JSON types come back converted: atoms and dates become strings. A map that canno
 encoded (a tuple key or value, for example) is `{:error, :invalid}`.
 
 ```elixir
-{:ok, id} = ExSecrets.put({"site", 3}, "imap", "login", %{user: "a", since: ~D[2026-01-01]})
-{:ok, v} = ExSecrets.fetch(id)
-%{"user" => "a", "since" => "2026-01-01"} = ExSecrets.Value.reveal(v)
+{:ok, id} = SecretKeeper.put({"site", 3}, "imap", "login", %{user: "a", since: ~D[2026-01-01]})
+{:ok, v} = SecretKeeper.fetch(id)
+%{"user" => "a", "since" => "2026-01-01"} = SecretKeeper.Value.reveal(v)
 ```
 
 Every function returns `{:error, :invalid}` when `opts` is not a list.
@@ -216,14 +213,14 @@ stay byte-identical.
 1. Add a new key and make it current:
 
    ```
-   mix ex_secrets.gen.key /etc/myapp/secrets.keyring --id 2027a --make-current
+   mix secret_keeper.gen.key /etc/myapp/secrets.keyring --id 2027a --make-current
    ```
 
 2. Deploy so every node reads the keyring with both keys. New writes now use `2027a`.
 3. Re-wrap the old rows:
 
    ```
-   mix ex_secrets.rewrap k1a2b3c4d 2027a
+   mix secret_keeper.rewrap k1a2b3c4d 2027a
    ```
 
    It prints the number of secrets re-wrapped. It exits non-zero on any error. A partial
@@ -231,20 +228,20 @@ stay byte-identical.
 4. Check that no row still uses the old key:
 
    ```sql
-   SELECT count(*) FROM ex_secrets WHERE key_id = 'k1a2b3c4d';
+   SELECT count(*) FROM secret_keeper WHERE key_id = 'k1a2b3c4d';
    ```
 
 5. Only then remove the old key from the keyring. A secret whose key is gone fails with
    `:key_unavailable`.
 
-From code, the same operation is `ExSecrets.rewrap("k1a2b3c4d", "2027a")`. It returns
+From code, the same operation is `SecretKeeper.rewrap("k1a2b3c4d", "2027a")`. It returns
 `{:ok, count}` or `{:error, {:partial, done_count, reason}}`. It is the only call whose error
 is not a bare atom.
 
-In a release there is no `mix ex_secrets.rewrap`. On a running node:
+In a release there is no `mix secret_keeper.rewrap`. On a running node:
 
 ```
-bin/myapp rpc 'IO.inspect(ExSecrets.rewrap("k1a2b3c4d", "2027a", []))'
+bin/myapp rpc 'IO.inspect(SecretKeeper.rewrap("k1a2b3c4d", "2027a", []))'
 ```
 
 Without a running node, start only the repo (as the Ecto release-migration pattern does):
@@ -252,15 +249,15 @@ Without a running node, start only the repo (as the Ecto release-migration patte
 ```
 bin/myapp eval '
 Application.load(:myapp)
-Application.load(:ex_secrets)
+Application.load(:secret_keeper)
 Ecto.Migrator.with_repo(MyApp.Repo, fn _repo ->
-  IO.inspect(ExSecrets.rewrap("k1a2b3c4d", "2027a", []))
+  IO.inspect(SecretKeeper.rewrap("k1a2b3c4d", "2027a", []))
 end)'
 ```
 
 ## Audit
 
-Every action writes a row to `ex_secrets_audit`: secret id, owner, action, actor and reason.
+Every action writes a row to `secret_keeper_audit`: secret id, owner, action, actor and reason.
 Actions:
 
 - `create`
@@ -276,7 +273,7 @@ An unauthorized `fetch` writes `fetch_failed` with reason `unauthorized`. `looku
 as `describe` before the table is read, so a denied actor gets `:unauthorized` whether or
 not the secret exists; it writes `denied` with reason `lookup` and no secret id.
 
-Each action also runs inside `:telemetry.span([:ex_secrets, action], ...)`. The metadata is
+Each action also runs inside `:telemetry.span([:secret_keeper, action], ...)`. The metadata is
 limited to `secret_id`, `owner_type`, `action` and `result`.
 
 ## Inline encrypted fields
@@ -284,16 +281,16 @@ limited to `secret_id`, `owner_type`, `action` and `result`.
 For a single column you own, use the Ecto type. The column must be `bytea`.
 
 ```elixir
-field :token, ExSecrets.Ecto.Encrypted, aad: "myapp:accounts:token"
-field :settings, ExSecrets.Ecto.Encrypted, format: :json, aad: "myapp:accounts:settings"
+field :token, SecretKeeper.Ecto.Encrypted, aad: "myapp:accounts:token"
+field :settings, SecretKeeper.Ecto.Encrypted, format: :json, aad: "myapp:accounts:settings"
 ```
 
-Loaded values are `ExSecrets.Value` structs. A raw binary (or a plain map for `format: :json`)
+Loaded values are `SecretKeeper.Value` structs. A raw binary (or a plain map for `format: :json`)
 is encrypted too, so `%Account{token: "x"}`, `Ecto.Changeset.change/2` and `insert_all` store
 ciphertext. A value of the wrong shape, or a write while the current key is unavailable,
 raises `ArgumentError` with the fixed message
-`"ExSecrets.Ecto.Encrypted: cannot dump value (redacted)"`, never the value. See the
-`ExSecrets.Ecto.Encrypted` docs.
+`"SecretKeeper.Ecto.Encrypted: cannot dump value (redacted)"`, never the value. See the
+`SecretKeeper.Ecto.Encrypted` docs.
 
 ## Security notes / known limits
 
@@ -312,10 +309,10 @@ Read these before storing a real credential.
   between columns with the same `:aad`. Use a distinct `:aad` per column.
 - `:not_found` is answered before the policy check. Secret ids are random UUIDs, and this is
   accepted.
-- `ExSecrets.Format.CloakV1` with the `AES.CTR.V1` tag has no integrity check. A tampered blob
+- `SecretKeeper.Format.CloakV1` with the `AES.CTR.V1` tag has no integrity check. A tampered blob
   decrypts to garbage instead of failing. Use it only to migrate legacy data.
-- `ExSecrets.Format.MobusV1` returns a JSON payload that is not an object (a list) as JSON text.
-- `ExSecrets.Value` redacts `inspect/1` only through its `Inspect` implementation.
+- `SecretKeeper.Format.MobusV1` returns a JSON payload that is not an object (a list) as JSON text.
+- `SecretKeeper.Value` redacts `inspect/1` only through its `Inspect` implementation.
   `inspect(value, structs: false)` and `Map.from_struct(value)` bypass it and show the value.
 - Never put the keyring file beside DB backups. Whoever holds both holds every secret.
 - Never share a key between staging and production.
@@ -325,4 +322,4 @@ Read these before storing a real credential.
 
 ## License
 
-See `LICENSE`.
+MIT. See `LICENSE`.

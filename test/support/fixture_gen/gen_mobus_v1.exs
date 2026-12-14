@@ -1,4 +1,4 @@
-# Generates test/fixtures/mobus_v1.json for ex_secrets from the REAL
+# Generates test/fixtures/mobus_v1.json for secret_keeper from the REAL
 # MobusCore.Vault.Encryption (compiled beams in the MOBuS umbrella's _build/test).
 # Uses a throwaway master key generated here; never reads any real key.
 #
@@ -81,8 +81,7 @@ records =
 doc = %{
   "warning" =>
     "TEST-ONLY. master_key is a throwaway key generated for this fixture; it protects nothing real.",
-  "generator" =>
-    "MobusCore.Vault.Encryption.encrypt_payload/2 (MOBuS, MIX_ENV=test beams)",
+  "generator" => "MobusCore.Vault.Encryption.encrypt_payload/2 (MOBuS, MIX_ENV=test beams)",
   "master_key" => Base.encode64(master_key),
   "records" => records
 }
