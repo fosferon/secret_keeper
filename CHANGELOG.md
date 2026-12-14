@@ -1,10 +1,19 @@
 # Changelog
 
+## 0.2.0
+
+First release on Hex, under a new name.
+
+- Renamed from `ExSecrets` to `SecretKeeper`: app `:secret_keeper`, modules `SecretKeeper.*`,
+  mix tasks `secret_keeper.*`, tables `secret_keeper` and `secret_keeper_audit`. The Hex name
+  `ex_secrets` belongs to an unrelated package.
+- Ciphertexts are unchanged. The AAD tags (`exsecrets:v2:…`, `exsecrets:inline:v2`) keep their
+  original spelling because they are bound into every ciphertext, so secrets written by 0.1.0
+  decrypt as before once the tables are renamed.
+
 ## 0.1.0
 
-First release on Hex. Developed privately as `ex_secrets`; renamed because that Hex name
-belongs to an unrelated package. The AAD tags (`exsecrets:v2:…`, `exsecrets:inline:v2`) keep
-their original spelling: they are part of the ciphertext format.
+First release.
 
 - `SecretKeeper.put/5`, `update/3`, `fetch/2`, `describe/2` (with `key_available`), `lookup/3`,
   `delete/2`, `orphans/3`, `rewrap/3` and `key_status/1` (health check).

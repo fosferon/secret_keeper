@@ -11,7 +11,7 @@ referenced by id. Every use is audited. Keys rotate without touching the stored 
 - Errors are `{:error, atom}`: `:not_found`, `:decryption_failed`, `:key_unavailable`,
   `:unauthorized`, `:invalid`, `:conflict`.
 
-Version 0.1.0. Requires Elixir 1.15 or later and PostgreSQL.
+Version 0.2.0. Requires Elixir 1.15 or later and PostgreSQL.
 
 ## Install
 
@@ -20,7 +20,7 @@ Add `secret_keeper` to your dependencies:
 ```elixir
 def deps do
   [
-    {:secret_keeper, "~> 0.1"}
+    {:secret_keeper, "~> 0.2"}
   ]
 end
 ```
