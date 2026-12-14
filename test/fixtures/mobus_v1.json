@@ -1,5 +1,5 @@
 {
-  "generator": "MobusCore.Vault.Encryption.encrypt_payload/2 (mobus_umbrella, MIX_ENV=test beams)",
+  "generator": "MobusCore.Vault.Encryption.encrypt_payload/2 (MOBuS, MIX_ENV=test beams)",
   "master_key": "uVUiBnglaymTIXBMA1g6o0mqweW22r1O1leKiLFI+V0=",
   "records": [
     {

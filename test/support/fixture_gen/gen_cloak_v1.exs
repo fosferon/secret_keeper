@@ -1,9 +1,9 @@
 # Generates test/fixtures/cloak_v1.json for ex_secrets from the REAL
 # Lt.Vault (Cloak 1.1.4) and Lt.Encrypted.String / Lt.Encrypted.Map
-# (compiled beams in lt_umbrella/_build/test). Throwaway keys only: the
+# (compiled beams in that application's _build/test). Throwaway keys only: the
 # CLOAK_KEY / CLOAK_KEY_V1 variables are overwritten in-process with keys
 # generated here before Lt.Vault starts, so no real key is ever read.
-# Run from lt_umbrella; exact command in README.md next to this file.
+# Run from the application root; exact command in README.md next to this file.
 
 [out] = System.argv()
 
@@ -44,7 +44,7 @@ end
 doc = %{
   "warning" =>
     "TEST-ONLY. Keys are throwaway keys generated for this fixture; they protect nothing real.",
-  "generator" => "Lt.Vault (Cloak 1.1.4) in lt_umbrella, MIX_ENV=test beams",
+  "generator" => "Cloak 1.1.4 application vault, MIX_ENV=test beams",
   "keys" => %{
     "AES.GCM.V1" => %{"cipher" => "aes_gcm", "key" => Base.encode64(gcm_key)},
     "AES.CTR.V1" => %{"cipher" => "aes_ctr", "key" => Base.encode64(ctr_key)}

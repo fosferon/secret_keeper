@@ -1,5 +1,5 @@
 {
-  "generator": "Lt.Vault (Cloak 1.1.4) in lt_umbrella, MIX_ENV=test beams",
+  "generator": "Cloak 1.1.4 application vault, MIX_ENV=test beams",
   "keys": {
     "AES.CTR.V1": {
       "cipher": "aes_ctr",
